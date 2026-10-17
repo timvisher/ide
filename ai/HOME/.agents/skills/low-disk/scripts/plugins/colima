@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+
+# shellcheck source=/dev/null
+source ~/.functions/logging.bash ||
+  {
+    echo "Unable to source logging functions" >&2
+    exit 1
+  }
+
+[[ -n ${LOW_DISK-} && -x $LOW_DISK ]] ||
+  die 'LOW_DISK is not set; run this plugin through low-disk'
+
+lima_dir=${COLIMA_HOME:-${HOME}/.colima}/_lima
+
+instance_of() {
+  if [[ $1 == default ]]
+  then
+    printf 'colima\n'
+  else
+    printf 'colima-%s\n' "$1"
+  fi
+}
+
+profiles() {
+  colima list --json </dev/null |
+    jq -sc 'map({name, status, runtime}) | .[]'
+  (( PIPESTATUS[0] == 0 && PIPESTATUS[1] == 0 ))
+}
+
+# A profile's disk use is its lima instance directory plus its data disk;
+# du counts the sparse VM disk images by what they really allocate.
+measure() {
+  if ! command -v colima >/dev/null 2>&1
+  then
+    jq -n '{targets: {}}'
+    return
+  fi
+  local listing profile name instance paths=() names=()
+  listing=$(profiles) || die 'colima list failed'
+  while IFS= read -r profile
+  do
+    [[ -n $profile ]] || continue
+    name=$(printf '%s' "$profile" | jq -r .name)
+    instance=$(instance_of "$name")
+    names+=("$name")
+    paths+=("${lima_dir}/${instance}" "${lima_dir}/_disks/${instance}")
+  done < <(printf '%s\n' "$listing")
+  local sizes
+  sizes=$("$LOW_DISK" size "${paths[@]}") || die 'low-disk size failed'
+  {
+    printf '%s\n' "$sizes"
+    printf '%s\n' "$listing"
+  } | jq -s --arg lima "$lima_dir" '
+    .[0].sizes as $sizes
+    | .[1:] as $profiles
+    | {targets: ($profiles | map(
+        (if .name == "default" then "colima" else "colima-" + .name end) as $instance
+        | [$sizes[$lima + "/" + $instance], $sizes[$lima + "/_disks/" + $instance]] as $parts
+        | {(.name): {
+            status,
+            path: ($lima + "/" + $instance),
+            bytes: ([$parts[] | .bytes // 0] | add),
+            incomplete: any($parts[]; .incomplete and .bytes != null)}})
+      | add // {})}'
+  (( PIPESTATUS[0] == 0 && PIPESTATUS[1] == 0 ))
+}
+
+# Deleting images inside the VM frees nothing on the host until the VM's
+# filesystem is trimmed, so reclaim does both. It only works on a running
+# profile; starting a VM to reclaim from it is left to the user.
+reclaim() {
+  local target records=() listing status runtime
+  if command -v colima >/dev/null 2>&1
+  then
+    listing=$(profiles) || die 'colima list failed'
+  fi
+  for target in "$@"
+  do
+    if [[ -z $listing ]]
+    then
+      records+=("$target" false "colima is not installed")
+      continue
+    fi
+    status=$(printf '%s\n' "$listing" | jq -r --arg n "$target" 'select(.name == $n) | .status')
+    runtime=$(printf '%s\n' "$listing" | jq -r --arg n "$target" 'select(.name == $n) | .runtime')
+    if [[ -z $status ]]
+    then
+      records+=("$target" false "no colima profile by that name")
+    elif [[ $status != Running ]]
+    then
+      records+=("$target" false "the profile is ${status}; start it with 'colima start -p ${target}' to prune and trim it")
+    elif [[ $runtime == docker ]] &&
+           ! colima ssh -p "$target" -- docker system prune -af </dev/null >&2
+    then
+      records+=("$target" false "docker system prune -af failed inside the VM")
+    elif ! colima ssh -p "$target" -- sudo fstrim -av </dev/null >&2
+    then
+      records+=("$target" false "fstrim inside the VM failed")
+    elif [[ $runtime == docker ]]
+    then
+      records+=("$target" true "docker system prune -af and fstrim -av inside the VM")
+    else
+      records+=("$target" true "fstrim -av inside the VM")
+    fi
+  done
+  jq -n '
+    $ARGS.positional as $r
+    | {targets: ([range(0; $r | length; 3) as $i
+        | {($r[$i]): {reclaimed: ($r[$i + 1] == "true"), reason: $r[$i + 2]}}] | add // {})}' \
+    --args -- "${records[@]}"
+}
+
+case ${1-} in
+  measure)
+    measure
+    ;;
+  reclaim)
+    shift
+    reclaim "$@"
+    ;;
+  *)
+    die "Usage: colima measure | colima reclaim <profile>..."
+    ;;
+esac

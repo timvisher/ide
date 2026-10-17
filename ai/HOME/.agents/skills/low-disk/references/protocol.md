@@ -133,6 +133,14 @@ Nothing times out: a wedged tmux server or `timvisher_dev_ci` blocks
   outdated installed versions. Never auto-updates. Reports nothing when
   `brew` is not installed.
 
+- `colima`: each Colima profile's VM disk (target: the profile name),
+  measured by what the sparse disk images really allocate under
+  `${COLIMA_HOME:-~/.colima}/_lima`. Reclaiming a running profile runs
+  `docker system prune -af` (docker runtime only) and then `sudo fstrim
+  -av` inside the VM: deleting images frees nothing on the host until the
+  VM's filesystem is trimmed. A stopped profile is refused. Volumes are
+  never pruned. Reports nothing when `colima` is not installed.
+
 ## Requirements
 
 `jq` 1.7 or newer, which ends option parsing at `--` after `--args`;
