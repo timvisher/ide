@@ -123,6 +123,11 @@ filesystem the path is on. An empty path is an error.
 Nothing times out: a wedged tmux server or `timvisher_dev_ci` blocks
 `activity`, and with it `measure`.
 
+- `go`: the Go build cache (`build-cache`, `go env GOCACHE`) and module
+  cache (`module-cache`, `go env GOMODCACHE`). Reclaiming runs `go clean
+  -cache` or `go clean -modcache`; both rebuild on demand, the module cache
+  by downloading again. Reports nothing when `go` is not installed.
+
 ## Requirements
 
 `jq` 1.7 or newer, which ends option parsing at `--` after `--args`;

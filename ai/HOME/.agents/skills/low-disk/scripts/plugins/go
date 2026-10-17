@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+
+# shellcheck source=/dev/null
+source ~/.functions/logging.bash ||
+  {
+    echo "Unable to source logging functions" >&2
+    exit 1
+  }
+
+[[ -n ${LOW_DISK-} && -x $LOW_DISK ]] ||
+  die 'LOW_DISK is not set; run this plugin through low-disk'
+
+declare -A variables=([build-cache]=GOCACHE [module-cache]=GOMODCACHE)
+declare -A clean_flags=([build-cache]=-cache [module-cache]=-modcache)
+targets=(build-cache module-cache)
+
+measure() {
+  if ! command -v go >/dev/null 2>&1
+  then
+    jq -n '{targets: {}}'
+    return
+  fi
+  local target dir names=() dirs=()
+  for target in "${targets[@]}"
+  do
+    dir=$(go env "${variables[$target]}" </dev/null) ||
+      die "go env %s failed" "${variables[$target]}"
+    [[ $dir == /* ]] || continue
+    names+=("$target")
+    dirs+=("$dir")
+  done
+  local sizes
+  sizes=$("$LOW_DISK" size "${dirs[@]}") || die 'low-disk size failed'
+  printf '%s' "$sizes" | jq --argjson names "$(jq -nc '$ARGS.positional' --args -- "${names[@]}")" \
+    --argjson dirs "$(jq -nc '$ARGS.positional' --args -- "${dirs[@]}")" '
+    .sizes as $sizes
+    | {targets: ([range(0; $names | length) as $i
+        | {($names[$i]): ($sizes[$dirs[$i]] + {path: $dirs[$i]})}] | add // {})}'
+}
+
+reclaim() {
+  local target records=()
+  for target in "$@"
+  do
+    if [[ -z ${clean_flags[$target]+x} ]]
+    then
+      records+=("$target" false "unknown target; expected build-cache or module-cache")
+    elif ! command -v go >/dev/null 2>&1
+    then
+      records+=("$target" false "go is not installed")
+    elif go clean "${clean_flags[$target]}" </dev/null >&2
+    then
+      records+=("$target" true "go clean ${clean_flags[$target]}")
+    else
+      records+=("$target" false "go clean ${clean_flags[$target]} failed")
+    fi
+  done
+  jq -n '
+    $ARGS.positional as $r
+    | {targets: ([range(0; $r | length; 3) as $i
+        | {($r[$i]): {reclaimed: ($r[$i + 1] == "true"), reason: $r[$i + 2]}}] | add // {})}' \
+    --args -- "${records[@]}"
+}
+
+case ${1-} in
+  measure)
+    measure
+    ;;
+  reclaim)
+    shift
+    reclaim "$@"
+    ;;
+  *)
+    die "Usage: go measure | go reclaim build-cache|module-cache..."
+    ;;
+esac
