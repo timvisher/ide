@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+
+# shellcheck source=/dev/null
+source ~/.functions/logging.bash ||
+  {
+    echo "Unable to source logging functions" >&2
+    exit 1
+  }
+
+[[ -n ${LOW_DISK-} && -x $LOW_DISK ]] ||
+  die 'LOW_DISK is not set; run this plugin through low-disk'
+
+# Matches timvisher_git's own cache location, which does not follow
+# XDG_CACHE_HOME.
+repo_trunks_dir=${HOME}/.cache/timvisher_git_worktrees/repo_trunks
+
+measure() {
+  local caches=() org cache
+  if [[ -e $repo_trunks_dir ]]
+  then
+    [[ -d $repo_trunks_dir && -r $repo_trunks_dir && -x $repo_trunks_dir ]] ||
+      die "Cannot list '%s'" "$repo_trunks_dir"
+    shopt -s dotglob
+    for org in "$repo_trunks_dir"/*
+    do
+      [[ -d $org && ! -L $org ]] || continue
+      [[ -r $org && -x $org ]] || die "Cannot list '%s'" "$org"
+      for cache in "$org"/*
+      do
+        [[ -d $cache && ! -L $cache ]] && caches+=("$cache")
+      done
+    done
+    shopt -u dotglob
+  fi
+  local activity sizes
+  activity=$("$LOW_DISK" activity) || die 'low-disk activity failed'
+  sizes=$("$LOW_DISK" size "${caches[@]}") || die 'low-disk size failed'
+  {
+    printf '%s\n' "$sizes"
+    printf '%s\n' "$activity"
+  } | jq -s --arg base "${repo_trunks_dir}/" '
+    .[0].sizes as $sizes
+    | ([.[1].worktrees[] | .repo] | group_by(.) | map({(.[0]): length}) | add // {}) as $counts
+    | {targets: ($sizes | to_entries | map(
+        (.key | ltrimstr($base)) as $repo
+        | {($repo): (.value + {path: .key, worktrees: ($counts[$repo] // 0)})})
+      | add // {})}'
+  (( PIPESTATUS[0] == 0 && PIPESTATUS[1] == 0 ))
+}
+
+# What is safe to reclaim from a trunk cache (pruning unreachable objects,
+# dropping a cache no worktree uses) is still to be agreed, so every
+# reclaim is refused for now.
+reclaim() {
+  jq -n --arg reason 'reclaiming trunk caches is not decided yet; measure only' \
+    '{targets: ($ARGS.positional | map({(.): {reclaimed: false, reason: $reason}}) | add // {})}' \
+    --args -- "$@"
+}
+
+case ${1-} in
+  measure)
+    measure
+    ;;
+  reclaim)
+    shift
+    reclaim "$@"
+    ;;
+  *)
+    die "Usage: caches measure | caches reclaim <org>/<repo>..."
+    ;;
+esac

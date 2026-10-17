@@ -146,6 +146,11 @@ Nothing times out: a wedged tmux server or `timvisher_dev_ci` blocks
   newest file in each. Reclaiming moves that repo's archive to the Trash
   rather than deleting it, since these may be wanted back.
 
+- `caches`: timvisher_git's bare trunk caches, one target per
+  `<org>/<repo>`, with how many worktrees each serves; a cache serving none
+  is the likeliest to be dropped. Refuses every reclaim until what is safe
+  to reclaim from a cache is decided.
+
 ## Requirements
 
 `jq` 1.7 or newer, which ends option parsing at `--` after `--args`;
