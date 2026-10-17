@@ -128,6 +128,11 @@ Nothing times out: a wedged tmux server or `timvisher_dev_ci` blocks
   -cache` or `go clean -modcache`; both rebuild on demand, the module cache
   by downloading again. Reports nothing when `go` is not installed.
 
+- `brew`: the Homebrew download cache (`cache`, `brew --cache`).
+  Reclaiming runs `brew cleanup --prune=all -s`, which also removes
+  outdated installed versions. Never auto-updates. Reports nothing when
+  `brew` is not installed.
+
 ## Requirements
 
 `jq` 1.7 or newer, which ends option parsing at `--` after `--args`;
