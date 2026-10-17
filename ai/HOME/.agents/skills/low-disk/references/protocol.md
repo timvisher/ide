@@ -141,6 +141,11 @@ Nothing times out: a wedged tmux server or `timvisher_dev_ci` blocks
   VM's filesystem is trimmed. A stopped profile is refused. Volumes are
   never pruned. Reports nothing when `colima` is not installed.
 
+- `archives`: the workflow files `timvisher_git worktree gc` saved from
+  removed worktrees, one target per `<org>/<repo>`, with the date of the
+  newest file in each. Reclaiming moves that repo's archive to the Trash
+  rather than deleting it, since these may be wanted back.
+
 ## Requirements
 
 `jq` 1.7 or newer, which ends option parsing at `--` after `--args`;
