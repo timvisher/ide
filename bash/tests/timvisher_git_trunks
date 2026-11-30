@@ -198,8 +198,9 @@ h=$(new_home busy) || exit 1
 trunk=$(legacy_of "$h")/testorg/testrepo
 idle=$(legacy_of "$h")/idleorg/idlerepo
 mkdir -p "${idle%/*}" && tg clone -q --bare "$origin" "$idle" || exit 1
-( exec 3< "$trunk/HEAD" && exec sleep 3600 ) &
+( exec 3< "$trunk/HEAD" && : > "$tmpdir/holder-ready" && exec sleep 3600 ) &
 holder=$!
+timvisher_tests_wait_for 120 test -e "$tmpdir/holder-ready"
 run "$h" migrate-trunks --dry-run
 check 'dry run: a trunk with a file held open is busy, naming the process' \
   eval '[[ $out == *"busy testorg/testrepo:"*"pid $holder "* ]]'
