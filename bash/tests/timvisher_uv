@@ -19,6 +19,8 @@ run_test() {
 
 script_dir="$(cd "$(dirname "$0")/.." && pwd)"
 script="${script_dir}/bin/timvisher_uv"
+# shellcheck disable=SC1091
+source "$(dirname "$0")/lib/timvisher_tests.bash" || exit 1
 
 tmpdir=
 trap 'rm -rf -- "$tmpdir"' EXIT
@@ -542,16 +544,25 @@ check 'exec: and is current on the next run' test ! -s "$tmpdir/uv.log"
 rm "$tmpdir/core/python/bin/tail"
 
 reset_uv
-mkdir -p "$tmpdir/data/timvisher_uv/virtualenvs/.echoer.lock"
+mkdir -p "$lock"
+printf '%s\n' "$$" > "$lock/pid"
+cat > "$tmpdir/uvbin/sleep" <<FAKE
+#!/bin/sh
+: > '$tmpdir/waiter-waiting'
+exec /bin/sleep "\$@"
+FAKE
+chmod +x "$tmpdir/uvbin/sleep"
+rm -f "$tmpdir/waiter-waiting"
 (
-  sleep 0.5
+  timvisher_tests_wait_for 600 test -e "$tmpdir/waiter-waiting"
   run_uv_out="$tmpdir/builder.stdout" run_uv_err="$tmpdir/builder.stderr" run_uv echoer
-  rmdir "$tmpdir/data/timvisher_uv/virtualenvs/.echoer.lock"
+  rm -rf "$lock"
 ) &
 builder=$!
-TIMVISHER_UV_LOCK_WAIT=30 run_tool "$echoer" b </dev/null
+TIMVISHER_UV_LOCK_WAIT=600 run_tool "$echoer" b </dev/null
 rc=$?
 wait "$builder"
+rm -f "$tmpdir/uvbin/sleep"
 check "exec: a run waiting on another build uses that venv" \
       eval "(( rc == 0 )) && grep -qxF 'argv=b' '$tmpdir/stdout'"
 check 'exec: and does not build it again' test 1 -eq "$(grep -c 'uv venv' "$tmpdir/uv.log")"
