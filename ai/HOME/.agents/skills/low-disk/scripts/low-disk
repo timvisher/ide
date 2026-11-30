@@ -499,14 +499,38 @@ cmd_measure() {
     chosen[$name]=1
     names+=("$name")
   done
-  {
-    for name in "${names[@]}"
+  local measured
+  measured=$(
+    {
+      for name in "${names[@]}"
+      do
+        run_plugin "$name" measure || failed=1
+      done
+      exit "$failed"
+    } | collect
+    (( PIPESTATUS[0] == 0 && PIPESTATUS[1] == 0 ))
+  ) || failed=1
+  local filesystems
+  filesystems=$(printf '%s' "$measured" | measured_filesystems) || failed=1
+  [[ -n $filesystems ]] || filesystems='{}'
+  printf '%s' "$measured" | jq --argjson f "$filesystems" '{filesystems: $f} + .' || failed=1
+  (( failed == 0 ))
+}
+
+# A filesystem df cannot report is left out rather than failing the measure.
+measured_filesystems() {
+  local device path fs blocks avail mount
+  jq -j '[.plugins[] | (.targets? // {})[] | select(type == "object" and (.device | type) == "number" and (.path | type) == "string") | [.device, .path]]
+    | unique_by(.[0]) | .[] | "\(.[0])\u0000\(.[1])\u0000"' |
+    while IFS= read -r -d '' device && IFS= read -r -d '' path
     do
-      run_plugin "$name" measure || failed=1
-    done
-    exit "$failed"
-  } | collect
-  (( PIPESTATUS[0] == 0 && PIPESTATUS[1] == 0 ))
+      read -r fs blocks _ avail _ mount < <(df -Pk -- "$path" 2>/dev/null | tail -n 1)
+      [[ $blocks =~ ^[0-9]+$ && $avail =~ ^[0-9]+$ && -n $mount ]] || continue
+      jq -nc --arg d "$device" --arg fs "$fs" --arg m "$mount" \
+        --argjson b "$(( blocks * 1024 ))" --argjson a "$(( avail * 1024 ))" \
+        '{($d): {mount: $m, filesystem: $fs, bytes: $b, available: $a}}'
+    done |
+    jq -s 'add // {}'
 }
 
 cmd_reclaim() {

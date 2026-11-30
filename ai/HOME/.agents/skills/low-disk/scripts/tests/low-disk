@@ -564,6 +564,15 @@ check "the go plugin measures the build and module caches" \
 out=$(MOCK_GOCACHE=off ld measure go); rc=$?
 check "a disabled build cache is left out" "$(expect '.plugins.go.targets | has("build-cache") | not')"
 
+out=$(ld measure go); rc=$?
+check "measure maps each target's device to its filesystem's mount and free space" \
+  "$(expect --arg m "$(df -Pk -- "$MOCK_GOCACHE" | tail -n 1 | awk '{print $NF}')" '(.plugins.go.targets["build-cache"].device | tostring) as $d | .filesystems[$d] | .mount == $m and (.available | type) == "number" and 0 < .bytes and (.filesystem | length) > 0')"
+
+add_plugin pathless 'echo "{\"targets\": {\"a\": {\"bytes\": 1}}}"'
+out=$(ld measure pathless); rc=$?
+check "targets without a path and device add no filesystems" "$(expect '.filesystems == {}')"
+rm -f "${overlay}/pathless"
+
 out=$(ld reclaim go:build-cache go:module-cache go:other); rc=$?
 check "the go plugin reclaims each cache with go clean and refuses unknown targets" \
   "$( (( rc == 0 )) && [[ $(tr '\n' ' ' < "$MOCK_GO_LOG") == '-cache -modcache ' ]] && printf '%s' "$out" | jq -e '.plugins.go.targets | .["build-cache"].reclaimed and .["module-cache"].reclaimed and (.other.reclaimed | not)' >/dev/null && echo ok || echo "rc=$rc out='$out' log='$(cat "$MOCK_GO_LOG")'")"
@@ -611,7 +620,7 @@ check "without colima the colima plugin reports no targets" "$(expect '.plugins.
 
 out=$(ld measure colima); rc=$?
 check "the colima plugin measures each profile's instance and data disk" \
-  "$(expect --arg p "${COLIMA_HOME}/_lima/colima" '.plugins.colima.targets | (.default.path == $p and 307200 <= .default.bytes and .default.status == "Running") and (102400 <= .work.bytes and .work.status == "Stopped")')"
+  "$(expect --arg p "${COLIMA_HOME}/_lima/colima" '.plugins.colima.targets | (.default.path == $p and 307200 <= .default.bytes and .default.status == "Running") and (102400 <= .work.bytes and .work.status == "Stopped") and (.default.device | type) == "number"')"
 
 out=$(ld reclaim colima:default colima:work colima:plain colima:missing); rc=$?
 check "the colima plugin prunes and trims running profiles and refuses the rest" \

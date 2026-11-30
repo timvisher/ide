@@ -59,6 +59,7 @@ measure() {
         | {(.name): {
             status,
             path: ($lima + "/" + $instance),
+            device: $parts[0].device,
             bytes: ([$parts[] | .bytes // 0] | add),
             incomplete: any($parts[]; .incomplete and .bytes != null)}})
       | add // {})}'

@@ -112,7 +112,15 @@ filesystem the path is on. An empty path is an error.
 ## What low-disk adds
 
 - `low-disk measure [<plugin>...]` prints
-  `{"plugins": {"<plugin>": <its measure output>}}`.
+  `{"filesystems": {...}, "plugins": {"<plugin>": <its measure output>}}`.
+  `filesystems` is keyed by `device`, for every device a target with a
+  `path` and a `device` is on, and gives that filesystem's mount point,
+  df's name for it, its size and the bytes `available`:
+  `{"16777229": {"mount": "/", "filesystem": "/dev/disk3s1s1", "bytes":
+  994662584320, "available": 417535275008}}`. Targets on different
+  filesystems free space on different filesystems, so match a target's
+  `device` to the filesystem that is short. A plugin's targets should
+  carry the `device` from `low-disk size` for this to work.
 - `low-disk reclaim <plugin>:<target>...` groups targets by plugin, drops
   repeats, calls each plugin's `reclaim` once, and prints the same
   `{"plugins": ...}` shape. An empty plugin name or target is an error.
