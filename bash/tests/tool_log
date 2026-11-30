@@ -21,6 +21,8 @@ run_test() {
 }
 
 core="$(cd "$(dirname "$0")/../.." && pwd -P)"
+# shellcheck disable=SC1091
+source "$core/bash/tests/lib/timvisher_tests.bash" || exit 1
 lib=$core/bash/functions/tool_log.bash
 reader=$core/bash/bin/timvisher_tool_log
 
@@ -36,7 +38,11 @@ cat > "$t/bin/faketool" <<'FAKE'
 #!/usr/bin/env bash
 printf 'out:%s\n' "$*"
 IFS= read -r line && printf 'in:%s\n' "$line"
-[[ -n ${FAKE_SLEEP-} ]] && sleep "$FAKE_SLEEP"
+if [[ -n ${FAKE_READY-} ]]
+then
+  printf '%s %s\n' "$PPID" "$$" > "$FAKE_READY.tmp" && mv "$FAKE_READY.tmp" "$FAKE_READY"
+  exec sleep 3600
+fi
 exit "${FAKE_RC:-0}"
 FAKE
 chmod +x "$t/bin/faketool"
@@ -170,17 +176,25 @@ else
   fail "codex caller: $(jq -c .caller <<<"$(last)")"
 fi
 
+# TERM, not INT: a background job starts with INT ignored, and bash
+# cannot trap a signal it was started ignoring, so INT would test
+# nothing. The traps cover both the same way.
 run_test
-logged FAKE_SLEEP=1 -- interrupted </dev/null >/dev/null &
+logged FAKE_READY="$t/ready" -- interrupted </dev/null >/dev/null &
 pid=$!
-sleep 0.3
-kill -INT "$pid" 2>/dev/null
-wait "$pid"
-if jq -e '.argv == ["interrupted"]' <<<"$(last)" >/dev/null
+wrapper= tool=
+if timvisher_tests_wait_for 120 test -s "$t/ready"
 then
-  pass "an interrupted wrapper still logs the call"
+  read -r wrapper tool < "$t/ready"
+  kill -TERM "$wrapper"
+  kill -TERM "$tool"
+fi
+wait "$pid"
+if jq -e '.argv == ["interrupted"] and .rc == 143' <<<"$(last)" >/dev/null
+then
+  pass "a wrapper signalled mid-call still logs the call"
 else
-  fail "interrupt: last line $(last)"
+  fail "interrupt: wrapper='$wrapper' tool='$tool' last line $(last)"
 fi
 
 run_test
