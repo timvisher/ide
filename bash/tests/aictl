@@ -18,6 +18,8 @@ run_test() {
   ((tests++)) || true
 }
 
+source "$(dirname "$0")/lib/timvisher_tests.bash" || exit 1
+
 funcs_dir="$(cd "$(dirname "$0")/../functions" && pwd)"
 
 unset TIMVISHER_AGENT TIMVISHER_AICTL_LOG TIMVISHER_AGENT_NIRMI TIMVISHER_AGENT_NIRMI_REASON
@@ -747,12 +749,7 @@ do
   run_test
   TIMVISHER_AGENT=1 bash -c "source '${funcs_dir}/aictl.bash'; aictl_info --code tc ${flag}" >/dev/null 2>&1 &
   parse_pid=$!
-  for _ in {1..50}
-  do
-    kill -0 "$parse_pid" 2>/dev/null || break
-    sleep 0.1
-  done
-  if kill -0 "$parse_pid" 2>/dev/null
+  if ! timvisher_tests_wait_for 60 eval '! kill -0 "$parse_pid" 2>/dev/null'
   then
     kill "$parse_pid" 2>/dev/null || true
     fail "a trailing ${flag} with no value hangs"

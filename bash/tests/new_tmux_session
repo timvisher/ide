@@ -155,11 +155,7 @@ else
   fail "canary missing from the global environment: '${global_env}'"
 fi
 
-for (( i = 0; i < 100; i += 1 ))
-do
-  [[ -s $pane_env ]] && break
-  sleep 0.1
-done
+timvisher_tests_wait_for 120 test -s "$pane_env"
 
 run_test
 if grep -qx 'NEW_TMUX_SESSION_TEST_CANARY=1' "$pane_env" 2>/dev/null

@@ -148,7 +148,7 @@ chmod +x "$wrap_fixture"/tools/* "$wrap_fixture"/real/* "$wrap_fixture/op.disabl
 # status in wrap_rc. Kills it after 20s so a recursion can't hang or
 # fork-bomb the suite; wrap_rc is then 124.
 run_wrapper() {
-  local tool=$1 i pid
+  local tool=$1 pid
   shift
   : > "$wrap_fixture/out"
   env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY -u TIMVISHER_AGENT_WRAPPER_EXEC -u TIMVISHER_REAL_BIN_SKIP \
@@ -157,12 +157,7 @@ run_wrapper() {
     "${wrap_env[@]}" \
     "$wrap_fixture/wrap/$tool" "$@" > "$wrap_fixture/out" 2>&1 &
   pid=$!
-  for (( i = 0; i < 200; i += 1 ))
-  do
-    kill -0 "$pid" 2>/dev/null || break
-    sleep 0.1
-  done
-  if kill -0 "$pid" 2>/dev/null
+  if ! timvisher_tests_wait_for 120 eval '! kill -0 "$pid" 2>/dev/null'
   then
     pkill -P "$pid" 2>/dev/null
     kill "$pid" 2>/dev/null

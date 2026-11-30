@@ -85,7 +85,7 @@ native=1
 # exists.
 # shellcheck disable=SC2329
 start_server() {
-  local capture=$1 bin=$2 pane_cmd=$3 i
+  local capture=$1 bin=$2 pane_cmd=$3
   local -a cmd=(
     env -u TMUX "TMUX_TMPDIR=${t_dir}" "PATH=${bin}:/bin" TERM=xterm-256color
     "TIMVISHER_NATIVE_CLIPBOARD=${native}" ${server_env[@]+"${server_env[@]}"}
@@ -100,13 +100,12 @@ start_server() {
     "$real_script" -q "$capture" "${cmd[@]}" </dev/null >/dev/null 2>&1 &
   fi
   script_pid=$!
-  for (( i = 0; i < 50; i += 1 ))
-  do
-    client=$(t list-clients -F '#{client_name}' 2>/dev/null)
-    [[ -n $client ]] && return 0
-    sleep 0.1
-  done
-  return 1
+  timvisher_tests_wait_for 60 client_attached
+}
+
+client_attached() {
+  client=$(t list-clients -F '#{client_name}' 2>/dev/null)
+  [[ -n $client ]]
 }
 
 stop_server() {
