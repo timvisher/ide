@@ -51,11 +51,11 @@ measure() {
   (( PIPESTATUS[0] == 0 && PIPESTATUS[1] == 0 ))
 }
 
-# What is safe to reclaim from a trunk cache (pruning unreachable objects,
-# dropping a cache no worktree uses) is still to be agreed, so every
-# reclaim is refused for now.
+# Trunks hold the only copy of unpushed commits and stashes, so low-disk
+# never drops one or garbage-collects its objects, not even one no worktree
+# uses: that stays a decision a person makes about a named trunk.
 reclaim() {
-  jq -n --arg reason 'reclaiming trunk caches is not decided yet; measure only' \
+  jq -n --arg reason 'trunks are never reclaimed automatically; they can hold the only copy of unpushed work' \
     '{targets: ($ARGS.positional | map({(.): {reclaimed: false, reason: $reason}}) | add // {})}' \
     --args -- "$@"
 }

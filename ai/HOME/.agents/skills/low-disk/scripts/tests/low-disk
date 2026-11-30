@@ -664,8 +664,8 @@ check "the caches plugin reports each trunk with its size and worktree count" \
   "$(expect --arg u "${trunks}/org/unused" '.plugins.caches.targets | (.["org/repo"].worktrees == 2) and (.["org/unused"] | .path == $u and .worktrees == 0 and 102400 <= .bytes)')"
 
 out=$(ld reclaim caches:org/unused); rc=$?
-check "the caches plugin refuses to reclaim for now" \
-  "$( [[ -d ${trunks}/org/unused ]] && expect '.plugins.caches.targets["org/unused"].reclaimed == false' || echo "trunk was removed")"
+check "the caches plugin never reclaims a trunk, even one no worktree uses" \
+  "$( [[ -d ${trunks}/org/unused ]] && expect '.plugins.caches.targets["org/unused"] | .reclaimed == false and (.reason | test("never"))' || echo "trunk was removed")"
 rm -rf -- "${trunks}/org/unused"
 
 # --- overlay plugins and measure scoping ---
