@@ -10,9 +10,12 @@ source ~/.functions/logging.bash ||
 [[ -n ${LOW_DISK-} && -x $LOW_DISK ]] ||
   die 'LOW_DISK is not set; run this plugin through low-disk'
 
-# Matches timvisher_git's own cache location, which does not follow
-# XDG_CACHE_HOME.
-repo_trunks_dir=${HOME}/.cache/timvisher_git_worktrees/repo_trunks
+# shellcheck source=/dev/null
+source ~/.functions/git_trunks.bash ||
+  die 'Unable to source ~/.functions/git_trunks.bash, which says where the trunks live'
+
+repo_trunks_dir=$(timvisher_git_trunks_root) ||
+  die 'timvisher_git_trunks_root failed'
 
 measure() {
   local caches=() org cache

@@ -69,6 +69,51 @@ python3 -c 'import socket' 2>/dev/null || { echo "python3 is needed for the tmux
 export MOCK_DEV_CI_ACTIVE='' MOCK_DEV_CI_RC=0
 export LOW_DISK_BIGGEST_ROOTS=$home
 
+# The real go, brew, colima and trash are on the runner's PATH (Homebrew's,
+# and macOS's /usr/bin/trash, which would move fixtures into the user's
+# Trash), so their mocks are installed for the whole suite, and a test of a
+# missing tool hides the mock under a PATH that holds none of the real ones.
+export MOCK_GOCACHE='' MOCK_GOMODCACHE='' MOCK_GO_LOG="${tmpdir}/go.log"
+export MOCK_BREW_CACHE="${tmpdir}/brew-cache" MOCK_BREW_LOG="${tmpdir}/brew.log"
+export MOCK_COLIMA_LIST='' MOCK_COLIMA_LOG="${tmpdir}/colima.log"
+export MOCK_TRASH_LOG="${tmpdir}/trash.log"
+mkdir -p "$MOCK_BREW_CACHE" || { echo "cannot create brew cache fixture" >&2; exit 1; }
+mock_respond go --run 'printf "%s\n" "$MOCK_GOCACHE"' -- env GOCACHE
+mock_respond go --run 'printf "%s\n" "$MOCK_GOMODCACHE"' -- env GOMODCACHE
+mock_respond go --run 'echo "$2" >> "$MOCK_GO_LOG"; exit "${MOCK_GO_CLEAN_RC:-0}"' -- clean -cache
+mock_respond go --run 'echo "$2" >> "$MOCK_GO_LOG"; exit "${MOCK_GO_CLEAN_RC:-0}"' -- clean -modcache
+mock_respond brew --run '[[ ${HOMEBREW_NO_AUTO_UPDATE-} == 1 ]] || exit 3
+  printf "%s\n" "$MOCK_BREW_CACHE"' -- --cache
+mock_respond brew --run '[[ ${HOMEBREW_NO_AUTO_UPDATE-} == 1 ]] || exit 3
+  echo cleanup >> "$MOCK_BREW_LOG"; exit "${MOCK_BREW_CLEAN_RC:-0}"' -- cleanup --prune=all -s
+mock_respond colima --run 'printf "%s" "$MOCK_COLIMA_LIST"' -- list --json
+mock_respond colima --run '
+  profile=$3
+  shift 4
+  echo "${profile} $*" >> "$MOCK_COLIMA_LOG"
+  [[ $* == *fstrim* ]] && exit "${MOCK_COLIMA_TRIM_RC:-0}"
+  exit "${MOCK_COLIMA_PRUNE_RC:-0}"' -- ssh -p '*' -- ...
+mock_respond trash --run 'printf "%s\n" "$@" >> "$MOCK_TRASH_LOG"; exit "${MOCK_TRASH_RC:-0}"' -- ...
+
+tools="${tmpdir}/tools"
+mkdir -p "$tools" || { echo "cannot create tools dir" >&2; exit 1; }
+for tool in bash jq python3
+do
+  tool_path=$(command -v "$tool") || { echo "${tool} not found" >&2; exit 1; }
+  ln -s "$tool_path" "${tools}/${tool}" || { echo "cannot link ${tool}" >&2; exit 1; }
+done
+without_path="${TIMVISHER_MOCK_DIR}/bin:${tools}:/usr/bin:/bin:/usr/sbin:/sbin"
+
+without() { # tool command...
+  local tool=$1 rc
+  shift
+  mv -- "${TIMVISHER_MOCK_DIR}/bin/${tool}" "${tmpdir}/hidden-${tool}" || return 1
+  PATH=$without_path "$@"
+  rc=$?
+  mv -- "${tmpdir}/hidden-${tool}" "${TIMVISHER_MOCK_DIR}/bin/${tool}" || return 1
+  return "$rc"
+}
+
 overlay="${home}/.config/timvisher/ide/low-disk/plugins"
 trunks="${home}/.local/share/timvisher_git/repo_trunks"
 
@@ -502,6 +547,117 @@ check "biggest refuses to reclaim and says why" \
 
 out=$(env -u LOW_DISK "${scripts_dir}/plugins/biggest" measure 2>/dev/null); rc=$?
 check "the biggest plugin refuses to run outside low-disk" "$(expect_failure)"
+
+# --- go plugin ---
+export MOCK_GOCACHE="${tmpdir}/go/build" MOCK_GOMODCACHE="${tmpdir}/go/mod"
+mkdir -p "$MOCK_GOCACHE" "$MOCK_GOMODCACHE"
+head -c 102400 /dev/zero > "${MOCK_GOCACHE}/f"
+head -c 204800 /dev/zero > "${MOCK_GOMODCACHE}/f"
+
+out=$(without go ld measure go); rc=$?
+check "without go the go plugin reports no targets" "$(expect '.plugins.go == {targets: {}}')"
+
+out=$(ld measure go); rc=$?
+check "the go plugin measures the build and module caches" \
+  "$(expect --arg b "$MOCK_GOCACHE" --arg m "$MOCK_GOMODCACHE" '.plugins.go.targets | (.["build-cache"].path == $b and 102400 <= .["build-cache"].bytes) and (.["module-cache"].path == $m and 204800 <= .["module-cache"].bytes)')"
+
+out=$(MOCK_GOCACHE=off ld measure go); rc=$?
+check "a disabled build cache is left out" "$(expect '.plugins.go.targets | has("build-cache") | not')"
+
+out=$(ld reclaim go:build-cache go:module-cache go:other); rc=$?
+check "the go plugin reclaims each cache with go clean and refuses unknown targets" \
+  "$( (( rc == 0 )) && [[ $(tr '\n' ' ' < "$MOCK_GO_LOG") == '-cache -modcache ' ]] && printf '%s' "$out" | jq -e '.plugins.go.targets | .["build-cache"].reclaimed and .["module-cache"].reclaimed and (.other.reclaimed | not)' >/dev/null && echo ok || echo "rc=$rc out='$out' log='$(cat "$MOCK_GO_LOG")'")"
+
+out=$(MOCK_GO_CLEAN_RC=1 ld reclaim go:build-cache); rc=$?
+check "a failed go clean is reported as not reclaimed" \
+  "$(expect '.plugins.go.targets["build-cache"] | .reclaimed == false and (.reason | test("failed"))')"
+
+out=$(without go ld reclaim go:build-cache); rc=$?
+check "without go the go plugin refuses to reclaim" \
+  "$(expect '.plugins.go.targets["build-cache"] | .reclaimed == false and (.reason | test("not installed"))')"
+export MOCK_GOCACHE='' MOCK_GOMODCACHE=''
+
+# --- brew plugin ---
+head -c 102400 /dev/zero > "${MOCK_BREW_CACHE}/f"
+
+out=$(without brew ld measure brew); rc=$?
+check "without brew the brew plugin reports no targets" "$(expect '.plugins.brew == {targets: {}}')"
+
+out=$(ld measure brew); rc=$?
+check "the brew plugin measures the download cache without auto-updating" \
+  "$(expect --arg c "$MOCK_BREW_CACHE" '.plugins.brew.targets.cache | .path == $c and 102400 <= .bytes')"
+
+out=$(ld reclaim brew:cache brew:other); rc=$?
+check "the brew plugin reclaims with brew cleanup and refuses unknown targets" \
+  "$( (( rc == 0 )) && [[ $(cat "$MOCK_BREW_LOG") == cleanup ]] && printf '%s' "$out" | jq -e '.plugins.brew.targets | .cache.reclaimed and (.other.reclaimed | not)' >/dev/null && echo ok || echo "rc=$rc out='$out'")"
+
+out=$(MOCK_BREW_CLEAN_RC=1 ld reclaim brew:cache); rc=$?
+check "a failed brew cleanup is reported as not reclaimed" \
+  "$(expect '.plugins.brew.targets.cache | .reclaimed == false and (.reason | test("failed"))')"
+rm -f -- "${MOCK_BREW_CACHE}/f"
+
+# --- colima plugin ---
+export COLIMA_HOME="${tmpdir}/colima"
+mkdir -p "${COLIMA_HOME}/_lima/colima" "${COLIMA_HOME}/_lima/_disks/colima" "${COLIMA_HOME}/_lima/colima-work"
+head -c 102400 /dev/zero > "${COLIMA_HOME}/_lima/colima/disk"
+head -c 204800 /dev/zero > "${COLIMA_HOME}/_lima/_disks/colima/data"
+head -c 102400 /dev/zero > "${COLIMA_HOME}/_lima/colima-work/disk"
+export MOCK_COLIMA_LIST='{"name":"default","status":"Running","runtime":"docker"}
+{"name":"work","status":"Stopped","runtime":"containerd"}
+{"name":"plain","status":"Running","runtime":"containerd"}'
+
+out=$(without colima ld measure colima); rc=$?
+check "without colima the colima plugin reports no targets" "$(expect '.plugins.colima == {targets: {}}')"
+
+out=$(ld measure colima); rc=$?
+check "the colima plugin measures each profile's instance and data disk" \
+  "$(expect --arg p "${COLIMA_HOME}/_lima/colima" '.plugins.colima.targets | (.default.path == $p and 307200 <= .default.bytes and .default.status == "Running") and (102400 <= .work.bytes and .work.status == "Stopped")')"
+
+out=$(ld reclaim colima:default colima:work colima:plain colima:missing); rc=$?
+check "the colima plugin prunes and trims running profiles and refuses the rest" \
+  "$( (( rc == 0 )) && [[ $(tr '\n' '|' < "$MOCK_COLIMA_LOG") == 'default docker system prune -af|default sudo fstrim -av|plain sudo fstrim -av|' ]] && printf '%s' "$out" | jq -e '.plugins.colima.targets | .default.reclaimed and .plain.reclaimed and (.work.reclaimed | not) and (.work.reason | test("Stopped")) and (.missing.reclaimed | not)' >/dev/null && echo ok || echo "rc=$rc out='$out' log='$(cat "$MOCK_COLIMA_LOG")'")"
+
+out=$(MOCK_COLIMA_TRIM_RC=1 ld reclaim colima:default); rc=$?
+check "a failed trim is reported as not reclaimed" \
+  "$(expect '.plugins.colima.targets.default | .reclaimed == false and (.reason | test("fstrim"))')"
+
+out=$(without colima ld reclaim colima:default); rc=$?
+check "without colima the colima plugin refuses to reclaim" \
+  "$(expect '.plugins.colima.targets.default | .reclaimed == false and (.reason | test("not installed"))')"
+export MOCK_COLIMA_LIST=''
+unset COLIMA_HOME
+
+# --- archives plugin ---
+archives="${home}/.local/share/timvisher_git/worktree/archives"
+mkdir -p "${archives}/org/repo/timvisher/feature" "${archives}/org/other/main"
+head -c 102400 /dev/zero > "${archives}/org/repo/timvisher/feature/x.notes"
+head -c 51200 /dev/zero > "${archives}/org/other/main/pr.md"
+touch -t 202601020304 "${archives}/org/repo/timvisher/feature/x.notes"
+
+out=$(ld measure archives); rc=$?
+check "the archives plugin reports each repo's archive with its size and newest file" \
+  "$(expect --arg p "${archives}/org/repo" '.plugins.archives.targets | (.["org/repo"].path == $p and 102400 <= .["org/repo"].bytes and (.["org/repo"].newest | startswith("2026-01-02"))) and (.["org/other"] | 51200 <= .bytes)')"
+
+out=$(ld reclaim archives:org/repo archives:org/missing archives:org archives:../escape archives:org/repo/timvisher); rc=$?
+check "the archives plugin trashes a repo's archive and refuses anything else" \
+  "$( (( rc == 0 )) && [[ $(cat "$MOCK_TRASH_LOG") == "${archives}/org/repo" ]] && printf '%s' "$out" | jq -e '.plugins.archives.targets | .["org/repo"].reclaimed and ([.["org/missing", "org", "../escape", "org/repo/timvisher"].reclaimed] | all(. == false))' >/dev/null && echo ok || echo "rc=$rc out='$out' log='$(cat "$MOCK_TRASH_LOG")'")"
+
+out=$(MOCK_TRASH_RC=1 ld reclaim archives:org/other); rc=$?
+check "a failed trash is reported as not reclaimed" \
+  "$(expect '.plugins.archives.targets["org/other"] | .reclaimed == false and (.reason | test("failed"))')"
+rm -rf -- "$archives"
+
+# --- caches plugin ---
+mkdir -p "${trunks}/org/unused"
+head -c 102400 /dev/zero > "${trunks}/org/unused/pack"
+out=$(ld measure caches); rc=$?
+check "the caches plugin reports each trunk with its size and worktree count" \
+  "$(expect --arg u "${trunks}/org/unused" '.plugins.caches.targets | (.["org/repo"].worktrees == 2) and (.["org/unused"] | .path == $u and .worktrees == 0 and 102400 <= .bytes)')"
+
+out=$(ld reclaim caches:org/unused); rc=$?
+check "the caches plugin refuses to reclaim for now" \
+  "$( [[ -d ${trunks}/org/unused ]] && expect '.plugins.caches.targets["org/unused"].reclaimed == false' || echo "trunk was removed")"
+rm -rf -- "${trunks}/org/unused"
 
 # --- overlay plugins and measure scoping ---
 add_plugin fake 'case $1 in
