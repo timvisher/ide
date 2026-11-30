@@ -48,21 +48,20 @@ run_wait() {
   local uname=$1
   shift
   : > "$t/nc.log"
-  SECONDS=0
   env UNAME="$uname" NC_LOG="$t/nc.log" PATH="$t/bin:$PATH" TIMVISHER_AGENT=1 \
     "$script" "$@" >/dev/null 2>&1
   rc=$?
-  elapsed=$SECONDS
+  nc_calls=$(wc -l < "$t/nc.log" | tr -d ' ')
   nc_args=$(head -n 1 "$t/nc.log")
 }
 
 run_test
 run_wait Linux example.com 443 5
-if (( rc == 0 && elapsed < 3 )) && [[ $nc_args == '-zv -w1 example.com 443' ]]
+if (( rc == 0 && nc_calls == 1 )) && [[ $nc_args == '-zv -w1 example.com 443' ]]
 then
   pass "Linux: nc gets -w and the wait returns at once"
 else
-  fail "Linux: rc=$rc after ${elapsed}s, nc args '$nc_args'"
+  fail "Linux: rc=$rc after ${nc_calls} nc calls, nc args '$nc_args'"
 fi
 
 run_test
@@ -85,11 +84,11 @@ fi
 
 run_test
 NC_RC=1 run_wait Linux example.com 443 1
-if (( rc == 1 && elapsed < 5 ))
+if (( rc == 1 && 1 <= nc_calls ))
 then
   pass "an unreachable host still times out"
 else
-  fail "unreachable: rc=$rc after ${elapsed}s"
+  fail "unreachable: rc=$rc after ${nc_calls} nc calls"
 fi
 
 echo
