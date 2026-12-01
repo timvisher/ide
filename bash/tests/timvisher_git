@@ -1730,6 +1730,90 @@ else
   fail "plain repo: expected 'origin/main', got '${tr_out}'"
 fi
 
+# ---------------------------------------------------------------------------
+# branch-path tests
+# ---------------------------------------------------------------------------
+
+bp_cache=$(timvisher_git_trunk_dir bporg bprepo)
+mkdir -p "$bp_cache" || exit 1
+mock_reset git
+mock_respond git --stdout refs/remotes/origin/master -- \
+  -C "$bp_cache" symbolic-ref --quiet refs/remotes/origin/HEAD
+mock_respond git --exit 1 -- -C "$bp_cache" rev-parse --verify --quiet ...
+
+run_test
+bp_out=$(branch_path__cmd bporg/bprepo 2>/dev/null) && rc=0 || rc=$?
+if (( rc == 0 )) && [[ $bp_out == bporg/bprepo/master ]]
+then
+  pass "branch-path: a bare org/repo gets its cached trunk branch"
+else
+  fail "bare org/repo: rc=${rc} got '${bp_out}'"
+fi
+
+run_test
+bp_out=$(branch_path__cmd bporg/bprepo/timvisher/a.b 2>/dev/null) && rc=0 || rc=$?
+if (( rc == 0 )) && [[ $bp_out == bporg/bprepo/timvisher/a.b ]]
+then
+  pass "branch-path: org/repo/branch prints the path as is, dots and all"
+else
+  fail "org/repo/branch: rc=${rc} got '${bp_out}'"
+fi
+
+run_test
+printf 'timvisher\n' > "$ide_config/branch_prefix"
+bp_out=$(branch_path__cmd bporg/bprepo/master/sub 2>/dev/null) && rc=0 || rc=$?
+if (( rc == 0 )) && [[ $bp_out == bporg/bprepo/timvisher/sub ]]
+then
+  pass "branch-path: a trunk subpath is rewritten like clone rewrites it"
+else
+  fail "trunk subpath: rc=${rc} got '${bp_out}'"
+fi
+
+run_test
+bp_out=$(branch_path__cmd uncached-org/uncached-repo/some/branch 2>/dev/null) && rc=0 || rc=$?
+if (( rc == 0 )) && [[ $bp_out == uncached-org/uncached-repo/some/branch ]]
+then
+  pass "branch-path: org/repo/branch needs no trunk cache"
+else
+  fail "uncached org/repo/branch: rc=${rc} got '${bp_out}'"
+fi
+
+run_test
+mock_respond timvisher_gh --stdout bporg/bprepo -- \
+  -R uporg/bprepo info --pr 7 .pr.headRepo
+mock_respond timvisher_gh --stdout timvisher/pr-branch -- \
+  -R uporg/bprepo info --pr 7 .pr.head
+bp_out=$(branch_path__cmd https://github.com/uporg/bprepo/pull/7 2>/dev/null) && rc=0 || rc=$?
+if (( rc == 0 )) && [[ $bp_out == bporg/bprepo/timvisher/pr-branch ]]
+then
+  pass "branch-path: a PR URL gets its head repo and branch"
+else
+  fail "PR URL: rc=${rc} got '${bp_out}'"
+fi
+
+run_test
+bp_missing=$(timvisher_git_trunk_dir uncached-org uncached-repo)
+mock_respond git --exit 1 -- -C "$bp_missing" symbolic-ref --quiet refs/remotes/origin/HEAD
+mock_respond git --exit 1 -- -C "$bp_missing" rev-parse --abbrev-ref origin/HEAD
+mock_respond git --exit 1 -- -C "$bp_missing" remote set-head origin -a
+bp_out=$(branch_path__cmd uncached-org/uncached-repo 2>/dev/null) && rc=0 || rc=$?
+if (( 0 < rc )) && [[ -z $bp_out ]]
+then
+  pass "branch-path: a bare org/repo with no trunk cached fails, printing nothing"
+else
+  fail "uncached bare org/repo: rc=${rc} got '${bp_out}'"
+fi
+
+run_test
+bp_out=$("$script" branch-path 2>/dev/null) && rc=0 || rc=$?
+bp_err=$("$script" branch-path 2>&1 >/dev/null)
+if (( 0 < rc )) && [[ -z $bp_out && $bp_err == *"branch-path <source>"* ]]
+then
+  pass "branch-path: no source is a usage error on stderr"
+else
+  fail "no source: rc=${rc} stdout='${bp_out}' stderr='${bp_err}'"
+fi
+
 mock_finish || (( failures += 1 ))
 
 echo ""

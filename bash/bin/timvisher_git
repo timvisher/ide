@@ -1422,6 +1422,29 @@ branch_path_for_source() {
   printf '%s;%s' "$branch_dir" "$branch"
 }
 
+# Reads the trunk cache but never creates one: naming a worktree must not
+# clone. So a bare org/repo, which needs the cached trunk name, fails for
+# a repo with no trunk here.
+branch_path__cmd() {
+  if (( $# != 1 ))
+  then
+    die "Usage: timvisher_git branch-path <source>"
+  fi
+
+  local source=$1 org repo trunk_cache dir_and_branch
+  org=$(get_org "$source") ||
+    return 1
+  repo=$(get_repo "$source") ||
+    return 1
+  trunk_cache=$(timvisher_git_trunk_dir "$org" "$repo")
+  dir_and_branch=$(branch_path_for_source "$source" "$trunk_cache") ||
+    return 1
+  [[ -n ${dir_and_branch#*;} ]] ||
+    die "branch-path: Unable to derive a branch for '%s' (is its trunk cached at '%s'?)" "$source" "$trunk_cache"
+
+  printf '%s\n' "${dir_and_branch%%;*}"
+}
+
 # When source belongs to a fork network (its cache has a non-empty
 # x.fork-parent cookie), eagerly ensure that both <parent-org>/<repo>/<trunk>
 # and <fork-org>/<repo>/<trunk> worktrees exist.  Idempotent — does
@@ -3170,6 +3193,13 @@ Subcommands
     not.  A bare branch with a slash, like feature/base, is
     shaped like org/repo, so it passes on its own and is disambiguated
     against the context where one exists (see clone).
+
+  branch-path <source>
+    Print the worktree path under ~/git that clone would give <source>
+    (an org/repo[/branch] shorthand or a GitHub URL), without cloning
+    anything.  ntmux3 names a worktree's session after this path.  A
+    bare org/repo needs the repo's trunk to be cached already, for its
+    trunk branch name.
 
   rewrite-trunk-subpath <branch>
     Rewrite "<trunk>/<subpath>" into "<branch-prefix>/<subpath>" when the
@@ -5891,6 +5921,7 @@ case $1 in
   info)         in_chdir info__cmd "${@:2}" ;;
   push)         in_chdir push__cmd "${@:2}" ;;
   is-branch-ish) in_chdir is_branch_ish "${@:2}" ;;
+  branch-path)  in_chdir branch_path__cmd "${@:2}" ;;
   rewrite-trunk-subpath) in_chdir maybe_rewrite_trunk_subpath "${@:2}" ;;
   reconcile-repo-config) in_chdir reconcile_repo_config "${@:2}" ;;
   reconcile-maintenance) in_chdir reconcile_maintenance_repos "${@:2}" ;;
