@@ -68,7 +68,7 @@ start the agent in the new context's Emacs:
     --prompt-file /tmp/x.handoff-<session name>
   ```
 - **New worktree:** create it with the `worktree` skill, passing the
-  prompt through `TIMVISHER_NTMUX3_AI_AGENT_INITIAL_PROMPT`.
+  prompt file through `TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE`.
 - **Directory with no Emacs serving it:** ask Tim to open an
   agent-shell there, then `timvisher_emacs agent-shell send` the prompt
   file to that agent once it appears in `agent-shell ls`.

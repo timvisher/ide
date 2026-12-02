@@ -23,46 +23,43 @@ funcs_dir="$(cd "$(dirname "$0")/../functions" && pwd)"
 tmpdir=
 trap '[[ -z $tmpdir ]] || rm -rf -- "$tmpdir"' EXIT
 tmpdir=$(mktemp -d) || { echo 'FAIL: mktemp' >&2; exit 1; }
-mkdir -p "$tmpdir/bin" "$tmpdir/state" "$tmpdir/tmp" || exit 1
+mkdir -p "$tmpdir/bin" "$tmpdir/tmp" || exit 1
 
 cat > "$tmpdir/bin/timvisher_emacs" <<'FAKE'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_DIR/emacs-calls"
 case "$1 $2" in
-  'server eval')
-    [[ -n ${FAKE_NO_SERVER-} ]] && exit 1
-    probes=$(grep -c '^server eval' "$FAKE_DIR/emacs-calls")
-    if (( probes <= ${FAKE_INIT_PROBES-0} ))
-    then
-      printf 'nil\n'
-    else
-      printf 't\n'
-    fi
+  'agent-shell identify')
+    printf '{"schema_version": 1, "session_id": "%s", "name": "tvspawn-1f", "ref": "abc123"}\n' "$3"
     ;;
-  'agent-shell start')
-    while (( 0 < $# ))
-    do
-      [[ $1 == --prompt-file ]] && cp -- "$2" "$FAKE_DIR/prompt-seen"
-      shift
-    done
-    printf '{"session_id": "sess-9", "name": "tvspawn-1f", "ref": "abc123"}\n'
+  *)
+    exit 1
     ;;
 esac
 FAKE
-cat > "$tmpdir/bin/timvisher_notify" <<'FAKE'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >> "$FAKE_DIR/notify-calls"
-FAKE
-chmod +x "$tmpdir/bin/timvisher_emacs" "$tmpdir/bin/timvisher_notify" || exit 1
+chmod +x "$tmpdir/bin/timvisher_emacs" || exit 1
 
 run() {
-  rm -f -- "$tmpdir"/emacs-calls "$tmpdir"/notify-calls "$tmpdir"/ntmux-calls "$tmpdir"/prompt-seen
+  rm -rf -- "$tmpdir"/emacs-calls "$tmpdir"/ntmux-calls "$tmpdir"/editor-env "$tmpdir/state"
+  mkdir -p "$tmpdir/state" || exit 1
   FAKE_DIR=$tmpdir PATH="$tmpdir/bin:$PATH" XDG_STATE_HOME=$tmpdir/state TMPDIR=$tmpdir/tmp TIMVISHER_AGENT=1 \
+    TIMVISHER_NTMUX3_AGENT_DEADLINE="${agent_deadline:-10}" \
     bash -c '
       source ~/.functions/logging.bash && source ~/.functions/aictl.bash && source "$1" || exit 99
       shift
-      ntmux() { printf "%s\n" "$*" >> "$FAKE_DIR/ntmux-calls"; }
-      ntmux3__get_editor_pid() { printf "4242\n"; }
+      ntmux() {
+        printf "%s\n" "$*" >> "$FAKE_DIR/ntmux-calls"
+        printf "%s\n" "${ntmux3__editor_env[@]}" > "$FAKE_DIR/editor-env"
+        local pair
+        for pair in "${ntmux3__editor_env[@]}"
+        do
+          if [[ $pair == TIMVISHER_NTMUX3_EXECUTION=* && -n ${FAKE_EMACS_RECORD-} ]]
+          then
+            printf "%s\n" "$FAKE_EMACS_RECORD" \
+              > "$XDG_STATE_HOME/timvisher/ntmux3/executions/${pair#*=}/agent-shell.json"
+          fi
+        done
+      }
       "$@"' _ "$funcs_dir/tmux.bash" "$@" > "$tmpdir/stdout" 2> "$tmpdir/stderr"
 }
 
@@ -70,77 +67,134 @@ stderr_code() {
   grep -qF "\"code\":\"$1\"" "$tmpdir/stderr"
 }
 
+editor_env() {
+  sed -n "s/^$1=//p" "$tmpdir/editor-env"
+}
+
+started_record='{"emacs_pid": 4242, "state": "started", "agent": "codex", "buffer": "Codex Agent @ br", "session_id": "sess-9"}'
+id_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T-[0-9]{2}-[0-9]{2}-[0-9]{2}[+-][0-9]{4}$'
+
+long_prompt=
+for i in {1..80}
+do
+  long_prompt+="line ${i}: \`echo hi\` it's \"quoted\" \$HOME \${PATH} \\ back"$'\n'
+done
+printf '%s' "$long_prompt" > "$tmpdir/tmp/x.prompt"
+
 run ntmux3__new_session true org/repo/br .
 rc=$?
-check 'no agent variables: just ntmux -d, no agent' \
-      eval '(( rc == 0 )) && [[ $(cat "$tmpdir/ntmux-calls") == "-d org/repo/br ." ]] && [[ ! -e $tmpdir/emacs-calls ]]'
+check 'no agent variables: just ntmux -d, no agent, no execution' \
+      eval '(( rc == 0 )) && [[ $(cat "$tmpdir/ntmux-calls") == "-d org/repo/br ." ]] && [[ -z $(cat "$tmpdir/editor-env") ]] && [[ ! -e $tmpdir/state/timvisher ]]'
 
-TIMVISHER_NTMUX3_AI_AGENT=codex TIMVISHER_NTMUX3_AI_AGENT_INITIAL_PROMPT=$'Do the thing.\nCarefully.' \
+TIMVISHER_AGENT_SHELL_AGENT=codex TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE=$tmpdir/tmp/x.prompt \
+  FAKE_EMACS_RECORD=$started_record run ntmux3__new_session true org/repo/br .
+rc=$?
+execution=$(editor_env TIMVISHER_NTMUX3_EXECUTION)
+prompt_copy=$tmpdir/state/timvisher/agent-shell/executions/$execution/prompt.md
+check 'detached: creates the session with the agent variables for its editor Emacs' \
+      eval '(( rc == 0 )) && [[ $(cat "$tmpdir/ntmux-calls") == "-d org/repo/br ." ]] && [[ $(editor_env TIMVISHER_AGENT_SHELL_AGENT) == codex ]] && [[ $(editor_env TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE) == "$prompt_copy" ]]'
+check 'detached: the execution id is the fs-safe timestamp' \
+      eval '[[ $execution =~ $id_re ]]'
+check 'detached: a >4KB prompt with newlines, backticks, quotes and $ is copied byte-identical' \
+      eval '(( 4096 < ${#long_prompt} )) && cmp -s "$tmpdir/tmp/x.prompt" "$prompt_copy"'
+check 'detached: the execution directories are private' \
+      eval '[[ $(ls -ld "$tmpdir/state/timvisher/ntmux3/executions/$execution" | cut -c1-10) == drwx------ ]] && [[ $(ls -ld "${prompt_copy%/*}" | cut -c1-10) == drwx------ ]]'
+check 'detached: reports the agent the Emacs started with ntmux3_agent_started and its session' \
+      eval 'stderr_code ntmux3_agent_started && grep -qF "sess-9 [no ref]" "$tmpdir/stderr" && grep -qF "\"session_id\":\"sess-9\"" "$tmpdir/stderr"'
+check 'detached: does not name a codex session through Claude Code' \
+      eval '[[ ! -e $tmpdir/emacs-calls ]] || ! grep -q identify "$tmpdir/emacs-calls"'
+
+claude_record=${started_record/codex/claude}
+TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE=$tmpdir/tmp/x.prompt FAKE_EMACS_RECORD=$claude_record \
   run ntmux3__new_session true org/repo/br .
 rc=$?
-check 'detached: creates the session, then starts the agent in its editor Emacs with the prompt' \
-      eval '(( rc == 0 )) && [[ $(cat "$tmpdir/ntmux-calls") == "-d org/repo/br ." ]] && grep -q "^agent-shell start --emacs 4242 --agent codex --prompt-file " "$tmpdir/emacs-calls"'
-check 'detached: hands over the prompt exactly' \
-      eval '[[ $(cat "$tmpdir/prompt-seen") == $'"'"'Do the thing.\nCarefully.'"'"' ]]'
-check 'detached: reports the agent with ntmux3_agent_started naming it' \
-      eval 'stderr_code ntmux3_agent_started && grep -qF "tvspawn-1f [abc123]" "$tmpdir/stderr"'
-check 'detached: deletes the prompt file' \
-      eval '! compgen -G "$tmpdir/tmp/x.ntmux3-prompt.*" > /dev/null'
+check 'only a prompt file: the agent is claude, reported with the session id, name and ref' \
+      eval '(( rc == 0 )) && [[ $(editor_env TIMVISHER_AGENT_SHELL_AGENT) == claude ]] && grep -qx "agent-shell identify sess-9" "$tmpdir/emacs-calls" && grep -qF "tvspawn-1f [abc123]" "$tmpdir/stderr" && grep -qF "\"name\":\"tvspawn-1f\",\"ref\":\"abc123\"" "$tmpdir/stderr"'
 
-TIMVISHER_NTMUX3_AI_AGENT_INITIAL_PROMPT='Hi.' run ntmux3__new_session true org/repo/br .
-check 'only a prompt: the agent is claude' grep -q -- '--agent claude' "$tmpdir/emacs-calls"
-
-FAKE_NO_SERVER=1 run ntmux3__start_agent org/repo/br claude '' 1
+TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE=$tmpdir/tmp/no-such run ntmux3__new_session true org/repo/br .
 rc=$?
-check 'no Emacs server comes up: exits 1 with ntmux3_agent_not_started' \
-      eval '(( rc == 1 )) && stderr_code ntmux3_agent_not_started && ! grep -q "agent-shell start" "$tmpdir/emacs-calls"'
+check 'an unreadable prompt file fails before any session is created' \
+      eval '(( rc == 1 )) && stderr_code ntmux3_failed && [[ ! -e $tmpdir/ntmux-calls ]]'
 
-FAKE_INIT_PROBES=2 run ntmux3__start_agent org/repo/br claude '' 30
+TIMVISHER_AGENT_SHELL_AGENT=gemini run ntmux3__new_session true org/repo/br .
 rc=$?
-check 'init still running: waits for after-init-time before starting the agent' \
-      eval '(( rc == 0 )) && [[ $(grep -c "^server eval --timeout 5 4242 (and after-init-time t)$" "$tmpdir/emacs-calls") == 3 ]] && [[ $(tail -n 1 "$tmpdir/emacs-calls") == "agent-shell start --emacs 4242 --agent claude" ]]'
+check 'an unknown agent fails before any session is created' \
+      eval '(( rc == 1 )) && stderr_code ntmux3_failed && [[ ! -e $tmpdir/ntmux-calls ]]'
 
-FAKE_INIT_PROBES=1000 run ntmux3__start_agent org/repo/br claude '' 1
+TIMVISHER_AGENT_SHELL_AGENT=claude \
+  FAKE_EMACS_RECORD='{"emacs_pid": 4242, "state": "failed", "agent": "claude", "message": "The initial prompt file is gone."}' \
+  run ntmux3__new_session true org/repo/br .
 rc=$?
-check 'init never finishes: exits 1 with ntmux3_agent_not_started' \
-      eval '(( rc == 1 )) && stderr_code ntmux3_agent_not_started && ! grep -q "agent-shell start" "$tmpdir/emacs-calls"'
+check 'detached: a failure the Emacs reports exits 1 with ntmux3_agent_not_started and its message' \
+      eval '(( rc == 1 )) && stderr_code ntmux3_agent_not_started && grep -qF "The initial prompt file is gone." "$tmpdir/stderr"'
 
-TIMVISHER_NTMUX3_AI_AGENT=claude run ntmux3__new_session '' org/repo/br .
-rc=$?
 SECONDS=0
-until grep -qs ntmux3_agent_started "$tmpdir/state/timvisher/ntmux3/agent-start.log" || (( 60 < SECONDS ))
-do
-  sleep 0.1
-done
-check 'attached: attaches with ntmux and starts the agent in the background' \
-      eval '(( rc == 0 )) && [[ $(cat "$tmpdir/ntmux-calls") == "org/repo/br ." ]] && grep -q "^agent-shell start --emacs 4242 --agent claude$" "$tmpdir/emacs-calls"'
-check 'attached: logs the background start' \
-      grep -q ntmux3_agent_started "$tmpdir/state/timvisher/ntmux3/agent-start.log"
+TIMVISHER_AGENT_SHELL_AGENT=claude agent_deadline=1 run ntmux3__new_session true org/repo/br .
+rc=$?
+check 'detached: no record within the deadline exits 1 with ntmux3_agent_not_started' \
+      eval '(( rc == 1 )) && stderr_code ntmux3_agent_not_started && grep -qF "reported no claude agent-shell within 1s" "$tmpdir/stderr" && (( SECONDS < 10 ))'
 
-TIMVISHER_NTMUX3_AI_AGENT=claude run eval '
-  ntmux3__start_agent() { aictl_error --code ntmux3_agent_not_started --message no; return 1; }
-  ntmux3__new_session "" org/repo/br .'
-SECONDS=0
-until [[ -s $tmpdir/notify-calls ]] || (( 60 < SECONDS ))
-do
-  sleep 0.1
-done
-check 'attached: a failed background start raises a notification' \
-      grep -q 'agent-shell not started' "$tmpdir/notify-calls"
+TIMVISHER_AGENT_SHELL_AGENT=claude run ntmux3__new_session '' org/repo/br .
+rc=$?
+check 'attached: attaches with ntmux, hands the editor Emacs the agent, waits for nothing' \
+      eval '(( rc == 0 )) && [[ $(cat "$tmpdir/ntmux-calls") == "org/repo/br ." ]] && [[ $(editor_env TIMVISHER_AGENT_SHELL_AGENT) == claude ]] && [[ ! -s $tmpdir/stderr ]]'
+
+given=2026-12-02T-09-07-04-0500
+mkdir -p "$tmpdir/given/timvisher/agent-shell/executions/$given" || exit 1
+cp -- "$tmpdir/tmp/x.prompt" "$tmpdir/given/timvisher/agent-shell/executions/$given/prompt.md" || exit 1
+rm -rf -- "$tmpdir/state" "$tmpdir/editor-env"
+FAKE_DIR=$tmpdir PATH="$tmpdir/bin:$PATH" XDG_STATE_HOME=$tmpdir/given TIMVISHER_NTMUX3_EXECUTION=$given \
+  TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE=$tmpdir/given/timvisher/agent-shell/executions/$given/prompt.md \
+  bash -c '
+    source ~/.functions/logging.bash && source ~/.functions/aictl.bash && source "$1" || exit 99
+    ntmux() { printf "%s\n" "${ntmux3__editor_env[@]}" > "$FAKE_DIR/editor-env"; }
+    ntmux3__new_session "" org/repo/br .' _ "$funcs_dir/tmux.bash" > "$tmpdir/stdout" 2> "$tmpdir/stderr"
+rc=$?
+check 'a named execution is reused, its prompt file used where it is' \
+      eval '(( rc == 0 )) && [[ $(editor_env TIMVISHER_NTMUX3_EXECUTION) == "$given" ]] && [[ $(editor_env TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE) == "$tmpdir/given/timvisher/agent-shell/executions/$given/prompt.md" ]] && [[ -d $tmpdir/given/timvisher/ntmux3/executions/$given ]]'
+
+TIMVISHER_NTMUX3_EXECUTION='../escape' TIMVISHER_AGENT_SHELL_AGENT=claude run ntmux3__new_session true org/repo/br .
+rc=$?
+check 'a named execution that is not an id is refused' \
+      eval '(( rc == 1 )) && stderr_code ntmux3_failed && [[ ! -e $tmpdir/ntmux-calls ]]'
+
+cat > "$tmpdir/bin/timvisher_date" <<'FAKE'
+#!/usr/bin/env bash
+[[ $* == 'now +%FT-%H-%M-%S%z' ]] || exit 2
+n=$(( $(cat "$FAKE_DIR/date-calls" 2>/dev/null || echo 0) + 1 ))
+printf '%s' "$n" > "$FAKE_DIR/date-calls"
+printf '2026-12-02T-09-07-0%s-0500\n' "$n"
+FAKE
+cat > "$tmpdir/bin/sleep" <<'FAKE'
+#!/usr/bin/env bash
+FAKE
+chmod +x "$tmpdir/bin/timvisher_date" "$tmpdir/bin/sleep" || exit 1
+rm -f -- "$tmpdir/date-calls"
+FAKE_DIR=$tmpdir PATH="$tmpdir/bin:$PATH" XDG_STATE_HOME=$tmpdir/collide \
+  bash -c '
+    source ~/.functions/logging.bash && source ~/.functions/aictl.bash && source "$1" || exit 99
+    mkdir -p "$XDG_STATE_HOME/timvisher/ntmux3/executions/2026-12-02T-09-07-01-0500" || exit 98
+    ntmux3__execution_mint' _ "$funcs_dir/tmux.bash" > "$tmpdir/stdout" 2> "$tmpdir/stderr"
+rc=$?
+check 'a new execution takes the next second when its id is taken' \
+      eval '(( rc == 0 )) && [[ $(cat "$tmpdir/stdout") == 2026-12-02T-09-07-02-0500 ]] && [[ -d $tmpdir/collide/timvisher/agent-shell/executions/2026-12-02T-09-07-02-0500 ]] && [[ ! -e $tmpdir/collide/timvisher/agent-shell/executions/2026-12-02T-09-07-01-0500 ]]'
+rm -f -- "$tmpdir/bin/timvisher_date" "$tmpdir/bin/sleep"
 
 cat > "$tmpdir/bin/osascript" <<'FAKE'
 #!/usr/bin/env bash
 printf '%s' "$2" > "$FAKE_DIR/osascript-arg"
 FAKE
 chmod +x "$tmpdir/bin/osascript" || exit 1
-rm -f -- "$tmpdir/osascript-arg"
-FAKE_DIR=$tmpdir PATH="$tmpdir/bin:$PATH" TIMVISHER_NTMUX3_AI_AGENT=codex \
-  TIMVISHER_NTMUX3_AI_AGENT_INITIAL_PROMPT="Don't stop; it's \"urgent\"." \
+rm -rf -- "$tmpdir/osascript-arg" "$tmpdir/state"
+FAKE_DIR=$tmpdir PATH="$tmpdir/bin:$PATH" XDG_STATE_HOME=$tmpdir/state TIMVISHER_AGENT_SHELL_AGENT=codex \
+  TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE=$tmpdir/tmp/x.prompt \
   bash -c 'source ~/.functions/logging.bash && source ~/.functions/aictl.bash && source "$1" && unset TIMVISHER_AGENT && ntmux3 -T org/repo/br' \
   _ "$funcs_dir/tmux.bash" > "$tmpdir/stdout" 2> "$tmpdir/stderr"
 rc=$?
-check 'ntmux3 -T: carries the agent variables into the new window, quoted' \
-      eval '(( rc == 0 )) && grep -qF "TIMVISHER_NTMUX3_AI_AGENT=codex " "$tmpdir/osascript-arg" && command=$(sed -n "s/.*runCommandInteractively(\"\(.*\)\")\$/\1/p" "$tmpdir/osascript-arg" | sed "s/\\\\\(.\)/\1/g") && [[ $(bash -c "TIMVISHER_NTMUX3_AI_AGENT_INITIAL_PROMPT=; ntmux3() { printf %s \"\$TIMVISHER_NTMUX3_AI_AGENT_INITIAL_PROMPT\"; }; ${command#*&& }") == "Don'"'"'t stop; it'"'"'s \"urgent\"." ]]'
+typed=$(sed -n 's/.*runCommandInteractively("\(.*\)")$/\1/p' "$tmpdir/osascript-arg" | sed 's/\\\(.\)/\1/g')
+t_execution=$(ls "$tmpdir/state/timvisher/ntmux3/executions" 2>/dev/null)
+check 'ntmux3 -T: types the agent variables and the persistent prompt copy, not the prompt' \
+      eval '(( rc == 0 )) && [[ $typed == "cd $(printf %q "$PWD") && TIMVISHER_NTMUX3_EXECUTION=$t_execution TIMVISHER_AGENT_SHELL_AGENT=codex TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE=$tmpdir/state/timvisher/agent-shell/executions/$t_execution/prompt.md ntmux3 org/repo/br" ]] && cmp -s "$tmpdir/tmp/x.prompt" "$tmpdir/state/timvisher/agent-shell/executions/$t_execution/prompt.md"'
 
 echo "${tests} tests, ${failures} failures"
 (( 0 == failures ))

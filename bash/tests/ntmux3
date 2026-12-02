@@ -556,6 +556,17 @@ printf '%s\n' \$! >> '${t_dir}/pids'
 STUB
 chmod +x "${stub_bin}/osascript"
 
+cat > "${stub_bin}/timvisher_emacs" <<'STUB'
+#!/usr/bin/env bash
+if [[ "$1 $2" == 'agent-shell identify' ]]
+then
+  printf '{"schema_version": 1, "session_id": "%s", "name": "tvwindow-2a", "ref": "def456"}\n' "$3"
+  exit 0
+fi
+exit 1
+STUB
+chmod +x "${stub_bin}/timvisher_emacs"
+
 cat > "${t_dir}/window" <<STUB
 ${preamble}
 tmux() {
@@ -572,6 +583,18 @@ ntmux3__main() {
     ready)
       aictl_notice --code "\$NTMUX3_CODE_WORKTREE_BUILDING" --message building
       printf 'Cloning into somerepo...\n' >> "\${TIMVISHER_AICTL_LOG:-/dev/null}"
+      ntmux3__attach fake/session
+      ;;
+    agent|agent_failed)
+      cp -- "\$TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE" '${t_dir}/prompt'
+      printf '%s' "\${TIMVISHER_AGENT_SHELL_AGENT-}" > '${t_dir}/window.agent'
+      local record=started
+      [[ \$NTMUX3_TEST_SCENARIO == agent ]] || record=failed
+      (
+        sleep 2
+        printf '{"emacs_pid": 4242, "state": "%s", "agent": "claude", "buffer": "Claude Agent @ somerepo", "session_id": "sess-w", "message": "The editor Emacs gave up."}\n' "\$record" \
+          > "\$(ntmux3__agent_record "\$TIMVISHER_NTMUX3_EXECUTION")"
+      ) &
       ntmux3__attach fake/session
       ;;
     split)
@@ -616,10 +639,12 @@ STUB
 run_terminal() {
   local scenario=$1
   shift
-  rm -f "${t_dir}/args" "${t_dir}/command" "${t_dir}/osascript.arg" "${t_dir}/window.pwd"
+  rm -f "${t_dir}/args" "${t_dir}/command" "${t_dir}/osascript.arg" "${t_dir}/window.pwd" \
+    "${t_dir}/prompt" "${t_dir}/window.agent"
   rc=0
   out=$(cd "${caller_dir:-${t_dir}}" &&
-    TIMVISHER_AGENT=1 NTMUX3_TEST_SCENARIO="$scenario" TMPDIR="${t_dir}/tmp" \
+    TIMVISHER_AGENT=1 NTMUX3_TEST_SCENARIO="$scenario" TMPDIR="${t_dir}/tmp" XDG_STATE_HOME="${t_dir}/state" \
+    TIMVISHER_NTMUX3_AGENT_DEADLINE="${agent_deadline:-20}" \
     TIMVISHER_NTMUX3_TERMINAL_POLL=1 TIMVISHER_NTMUX3_TERMINAL_DEADLINE="${deadline:-20}" \
     TIMVISHER_NTMUX3_TERMINAL_STARTUP_DEADLINE="${startup_deadline:-20}" \
     PATH="${extra_path:+${extra_path}:}${stub_bin}:${PATH}" \
@@ -627,8 +652,10 @@ run_terminal() {
   err=$(cat "${t_dir}/err")
 }
 
-leftover_logs() {
-  find "${t_dir}/tmp" -name 'ntmux3-terminal.*' | wc -l | tr -d ' '
+executions="${t_dir}/state/timvisher/ntmux3/executions"
+
+typed_execution() {
+  sed -n 's/.* TIMVISHER_NTMUX3_EXECUTION=\([^ ]*\) .*/\1/p' "${t_dir}/command" 2>/dev/null
 }
 
 # shellcheck disable=SC2016
@@ -651,11 +678,11 @@ if (( rc == 0 )) && [[ $out == fake/session ]] &&
   [[ $err == *'"code":"ntmux3_worktree_building"'* ]] &&
   [[ $err == *'"code":"ntmux3_session_ready"'* ]] &&
   [[ $err != *'Cloning into'* ]] &&
-  [[ $(leftover_logs) == 0 ]]
+  grep -q '"code":"ntmux3_session_ready"' "${executions}/$(typed_execution)/log"
 then
-  pass "-T ready: forwards instructions, prints the session, exits 0, removes its log"
+  pass "-T ready: forwards instructions, prints the session, exits 0, keeps the execution's log"
 else
-  fail "-T ready: rc=${rc} out='${out}' err='${err}' leftover=$(leftover_logs)"
+  fail "-T ready: rc=${rc} out='${out}' err='${err}' command='$(cat "${t_dir}/command" 2>/dev/null)'"
 fi
 
 run_test
@@ -672,6 +699,71 @@ then
   pass "-T runs ntmux3 in the caller's working directory"
 else
   fail "-T cwd: got '$(cat "${t_dir}/window.pwd" 2>/dev/null)' want '${caller_dir}'"
+fi
+
+long_prompt=
+for i in {1..80}
+do
+  long_prompt+="line ${i}: \`echo hi\` it's \"quoted\" \$HOME \${PATH} \\ back"$'\n'
+done
+printf '%s' "$long_prompt" > "${t_dir}/tmp/x.prompt"
+
+run_test
+caller_dir=$t_dir TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE="${t_dir}/tmp/x.prompt" run_terminal agent someorg/somerepo
+typed=$(cat "${t_dir}/command" 2>/dev/null)
+execution=$(typed_execution)
+prompt_copy="${t_dir}/state/timvisher/agent-shell/executions/${execution}/prompt.md"
+want_typed="cd $(printf '%q' "$t_dir") && TIMVISHER_NTMUX3_EXECUTION=${execution} TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE=$(printf '%q' "$prompt_copy") ntmux3 someorg/somerepo"
+if (( 4096 < ${#long_prompt} )) && (( rc == 0 )) && [[ $out == fake/session ]] &&
+  [[ -n $execution && $typed == "$want_typed" ]] &&
+  cmp -s "${t_dir}/tmp/x.prompt" "${t_dir}/prompt" &&
+  [[ $err == *'"code":"ntmux3_agent_started"'* ]] &&
+  [[ $err == *'tvwindow-2a [def456]'* ]]
+then
+  pass "-T types a readable command whose prompt file brings a >4KB prompt through intact, and reports the agent"
+else
+  fail "-T agent: rc=${rc} out='${out}' typed='${typed}' want='${want_typed}' err='${err}'"
+fi
+
+run_test
+rm -f "${t_dir}/args" "${t_dir}/prompt"
+rerun_out=$(cd / && XDG_STATE_HOME="${t_dir}/state" PATH="${stub_bin}:${PATH}" bash -c "${preamble}
+  ntmux3__main() {
+    printf '%s\\0' \"\$@\" > '${t_dir}/args'
+    cp -- \"\$TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE\" '${t_dir}/prompt'
+    printf '%s' \"\$PWD\" > '${t_dir}/window.pwd'
+  }
+  ${typed}" 2>&1)
+if [[ $(tr '\0' ' ' < "${t_dir}/args" 2>/dev/null) == 'someorg/somerepo ' ]] &&
+  cmp -s "${t_dir}/tmp/x.prompt" "${t_dir}/prompt" &&
+  [[ $(cat "${t_dir}/window.pwd" 2>/dev/null) == "$t_dir" ]]
+then
+  pass "-T's typed command, rerun as typed, repeats the run with the same prompt"
+else
+  fail "-T rerun: out='${rerun_out}' args='$(tr '\0' ' ' < "${t_dir}/args" 2>/dev/null)'"
+fi
+
+run_test
+TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE="${t_dir}/tmp/x.prompt" run_terminal agent_failed someorg/somerepo
+if (( rc == 1 )) && [[ $out == fake/session ]] &&
+  [[ $err == *'"code":"ntmux3_agent_not_started"'* ]] &&
+  [[ $err == *'The editor Emacs gave up.'* ]]
+then
+  pass "-T prints the session and fails with ntmux3_agent_not_started when the agent does not start"
+else
+  fail "-T agent failed: rc=${rc} out='${out}' err='${err}'"
+fi
+
+run_test
+rm -f "${t_dir}/err"
+caller_dir=$t_dir run_terminal ready "someorg/$(printf 'r%.0s' {1..1000})"
+if (( rc == 1 )) && [[ -z $out ]] &&
+  [[ $err == *'"code":"ntmux3_terminal_command_too_long"'* ]] &&
+  [[ ! -e ${t_dir}/osascript.arg ]]
+then
+  pass "-T refuses, typing nothing, a command over the 1024 bytes a terminal takes"
+else
+  fail "-T too long: rc=${rc} out='${out}' err='${err}' typed='$(cat "${t_dir}/osascript.arg" 2>/dev/null)'"
 fi
 
 run_test
@@ -761,19 +853,18 @@ fi
 run_test
 NTMUX3_TEST_OSASCRIPT_FAIL=1 run_terminal ready someorg/somerepo
 if (( rc == 1 )) && [[ -z $out ]] &&
-  [[ $err == *'"code":"ntmux3_terminal_open_failed"'* ]] &&
-  [[ $(leftover_logs) == 0 ]]
+  [[ $err == *'"code":"ntmux3_terminal_open_failed"'* ]]
 then
   pass "-T fails with ntmux3_terminal_open_failed when osascript fails"
 else
-  fail "-T osascript failure: rc=${rc} out='${out}' err='${err}' leftover=$(leftover_logs)"
+  fail "-T osascript failure: rc=${rc} out='${out}' err='${err}'"
 fi
 
 run_test
 rm -f "${t_dir}/err"
 (
   cd "$t_dir" &&
-    TIMVISHER_AGENT=1 NTMUX3_TEST_SCENARIO=deadline TMPDIR="${t_dir}/tmp" \
+    TIMVISHER_AGENT=1 NTMUX3_TEST_SCENARIO=deadline TMPDIR="${t_dir}/tmp" XDG_STATE_HOME="${t_dir}/state" \
     PATH="${stub_bin}:${PATH}" \
     exec bash -c "${preamble} ntmux3 -T someorg/somerepo" 2>"${t_dir}/err" >/dev/null
 ) &
@@ -781,7 +872,7 @@ outer=$!
 tail_pid=
 for _ in {1..100}
 do
-  tail_pid=$(pgrep -f "tail -n \+1 -F ${t_dir}/tmp/ntmux3-terminal" | head -n 1) || true
+  tail_pid=$(pgrep -f "tail -n \+1 -F ${executions}/" | head -n 1) || true
   if [[ -n $tail_pid ]] && grep -q '"code":"ntmux3_started"' "${t_dir}/err" 2>/dev/null
   then
     break
@@ -794,11 +885,11 @@ then
 fi
 wait "$outer" 2>/dev/null || true
 sleep 0.5
-if [[ -n $tail_pid ]] && ! kill -0 "$tail_pid" 2>/dev/null && [[ $(leftover_logs) == 0 ]]
+if [[ -n $tail_pid ]] && ! kill -0 "$tail_pid" 2>/dev/null
 then
-  pass "-T stops its tail and removes its log when the waiter is terminated"
+  pass "-T stops its tail when the waiter is terminated"
 else
-  fail "-T interrupted waiter: tail_pid='${tail_pid}' alive=$(kill -0 "${tail_pid:-0}" 2>/dev/null && echo yes) leftover=$(leftover_logs)"
+  fail "-T interrupted waiter: tail_pid='${tail_pid}' alive=$(kill -0 "${tail_pid:-0}" 2>/dev/null && echo yes)"
 fi
 
 run_test

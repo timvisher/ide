@@ -54,6 +54,7 @@ Usage: timvisher_emacs server ls [--schema-version <N>]
        timvisher_emacs agent-shell peers [--format json|table]
        timvisher_emacs agent-shell start --emacs <pid> [--agent claude|codex] [--prompt-file <file>] [--cwd <dir>] [--timeout <seconds>]
        timvisher_emacs agent-shell resume --emacs <pid> [--agent claude|codex] [--prompt-file <file>] [--cwd <dir>] [--timeout <seconds>] <session-id>
+       timvisher_emacs agent-shell identify [--timeout <seconds>] <session-id>
        timvisher_emacs agent-shell get-server [--timeout <seconds>] <session>
        timvisher_emacs agent-shell send [--timeout <seconds>] [--emacs <pid>] <session> <message-file|->
        timvisher_emacs agent-shell is-wedged [--quiet-seconds <N>] [--timeout <seconds>] <session>
@@ -91,6 +92,10 @@ Usage: timvisher_emacs server ls [--schema-version <N>]
                           full id) instead of starting a new session; the agent must be
                           able to find that session from the shell's directory, which is
                           that Emacs's unless --cwd names another
+  agent-shell identify    print, as JSON, the name and ref to message a Claude session by,
+                          given its full id, waiting up to --timeout seconds (default 10)
+                          for Claude Code to write its session file; both are null when it
+                          never does
   agent-shell get-server  print, as JSON, the Emacs server hosting that session's agent-shell;
                           when the search falls back to scanning the servers, an Emacs that
                           does not answer within --timeout seconds (default 60) makes the
@@ -1748,28 +1753,72 @@ timvisher_emacs__agent_shell_start() {
     return 1
   fi
 
-  local sessions_dir=${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/sessions name='' sock='' ref=''
+  local identity='{"name": null, "ref": null}'
   if [[ $agent == claude ]]
   then
-    SECONDS=0
-    while [[ -z $sock ]] && (( SECONDS < 10 ))
-    do
-      IFS=$'\x1f' read -r name sock < <(jq -r --arg sid "$session_id" \
-        'select(.sessionId == $sid) | [(.name // ""), (.messagingSocketPath // "")] | join("\u001f")' \
-        "$sessions_dir"/*.json 2>/dev/null)
-      [[ -n $sock ]] || sleep 0.5
-    done
-    [[ -n $sock ]] && ref=$(timvisher_emacs__ref_for "$sock" "$sessions_dir")
+    identity=$(timvisher_emacs__claude_identity "$session_id" 10) || return 1
   fi
 
   jq -n \
     --argjson schema_version "$timvisher_emacs__schema_version" \
     --argjson pid "$emacs_pid" --arg socket "$socket" --arg buffer "$buffer" \
-    --arg agent "$agent" --arg session_id "$session_id" --arg name "$name" --arg ref "$ref" \
+    --arg agent "$agent" --arg session_id "$session_id" --argjson identity "$identity" \
     '{schema_version: $schema_version, pid: $pid, server_name: ($socket | split("/") | last),
       socket: $socket, buffer: $buffer, agent: $agent, session_id: $session_id,
-      name: (if $name == "" then null else $name end),
+      name: $identity.name, ref: $identity.ref}'
+}
+
+# The name and ref of the Claude session with that full id, as
+# {"name", "ref"} JSON, each null until Claude Code has written the
+# session's file (waited for up to <timeout> seconds).
+timvisher_emacs__claude_identity() {
+  local session_id=$1 timeout=$2
+  local sessions_dir=${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/sessions name='' sock='' ref=''
+
+  SECONDS=0
+  while [[ -z $sock ]] && (( SECONDS < timeout ))
+  do
+    IFS=$'\x1f' read -r name sock < <(jq -r --arg sid "$session_id" \
+      'select(.sessionId == $sid) | [(.name // ""), (.messagingSocketPath // "")] | join("\u001f")' \
+      "$sessions_dir"/*.json 2>/dev/null)
+    [[ -n $sock ]] || sleep 0.5
+  done
+  [[ -n $sock ]] && ref=$(timvisher_emacs__ref_for "$sock" "$sessions_dir")
+
+  jq -n --arg name "$name" --arg ref "$ref" \
+    '{name: (if $name == "" then null else $name end),
       ref: (if $ref == "" then null else $ref end)}'
+}
+
+timvisher_emacs__agent_shell_identify() {
+  local timeout=10 session_id=''
+
+  while (( 0 < $# ))
+  do
+    case $1 in
+      --timeout)
+        (( 2 <= $# )) || { usage; return 2; }
+        timeout=$2
+        shift 2
+        ;;
+      -*)
+        usage
+        return 2
+        ;;
+      *)
+        [[ -z $session_id ]] || { usage; return 2; }
+        session_id=$1
+        shift
+        ;;
+    esac
+  done
+
+  [[ -n $session_id && $timeout =~ ^[0-9]+$ ]] || { usage; return 2; }
+
+  local identity
+  identity=$(timvisher_emacs__claude_identity "$session_id" "$timeout") || return 1
+  jq -c --argjson schema_version "$timvisher_emacs__schema_version" --arg session_id "$session_id" \
+    '{schema_version: $schema_version, session_id: $session_id} + .' <<< "$identity"
 }
 
 # Which Emacsen cleanup must leave alone, as pid<TAB>why lines. An
@@ -2086,6 +2135,11 @@ case ${1-} in
       resume)
         shift 2
         timvisher_emacs__agent_shell_resume "$@"
+        exit
+        ;;
+      identify)
+        shift 2
+        timvisher_emacs__agent_shell_identify "$@"
         exit
         ;;
       get-server)

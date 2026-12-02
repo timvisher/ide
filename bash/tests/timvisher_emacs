@@ -564,6 +564,21 @@ check 'agent-shell start: submits the prompt file to the new shell' \
 check 'agent-shell start: does not pass a session id to agent-shell--start' \
       eval "grep '^start-args' '$send_log' | tail -1 | grep -qv ':session-id'"
 
+CLAUDE_CONFIG_DIR=$tmpdir/claude emacs_tool agent-shell identify new-0000
+rc=$?
+check 'agent-shell identify: prints the name and ref of a Claude session by its id' \
+      eval "(( rc == 0 )) && [[ \$(field '[.session_id, .name] | @tsv') == 'new-0000	tvnew-3c' ]] && [[ \$(field .ref) == $new_ref* ]]"
+
+CLAUDE_CONFIG_DIR=$tmpdir/claude emacs_tool agent-shell identify --timeout 0 no-such-0000
+rc=$?
+check 'agent-shell identify, no session file: exits 0 with a null name and ref' \
+      eval "(( rc == 0 )) && [[ \$(field '[.session_id, .name, .ref] | map(. // \"null\") | @tsv') == 'no-such-0000	null	null' ]]"
+
+emacs_tool agent-shell identify
+rc=$?
+check 'agent-shell identify without a session id: usage on stderr, exit 2' \
+      eval '(( rc == 2 )) && stdout_empty'
+
 sleep 300 &
 resumed_pid=$!
 other_pids+=("$resumed_pid")

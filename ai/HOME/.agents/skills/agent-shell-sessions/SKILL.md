@@ -126,7 +126,8 @@ whatever Tim is typing along with your message.
   (Codex gets only the id; keep it). For a worktree's Emacs, get the
   pid with `ntmux3 get-editor-pid <session or path>`. To start one in a
   brand-new worktree, use the `worktree` skill's
-  `TIMVISHER_NTMUX3_AI_AGENT` variables.
+  `TIMVISHER_AGENT_SHELL_AGENT` and
+  `TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE` variables.
 
   Do not call agent-shell's start commands through emacsclient
   instead: they paste the current line of whatever buffer Tim has open

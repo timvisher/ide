@@ -14,6 +14,9 @@ ntmux3__define_code NTMUX3_CODE_TERMINAL_CLOSED ntmux3_terminal_closed
 ntmux3__define_code NTMUX3_CODE_TERMINAL_LOG_LOST ntmux3_terminal_log_lost
 ntmux3__define_code NTMUX3_CODE_TERMINAL_TIMEOUT ntmux3_terminal_timeout
 ntmux3__define_code NTMUX3_CODE_TERMINAL_NOT_STARTED ntmux3_terminal_not_started
+ntmux3__define_code NTMUX3_CODE_TERMINAL_COMMAND_TOO_LONG ntmux3_terminal_command_too_long
+ntmux3__define_code NTMUX3_CODE_AGENT_STARTED ntmux3_agent_started
+ntmux3__define_code NTMUX3_CODE_AGENT_NOT_STARTED ntmux3_agent_not_started
 
 function ntmux3__aictl_listening() {
     aictl_listening
@@ -144,8 +147,9 @@ function new_tmux_session {
             TIMVISHER_AICTL_LOG
             TIMVISHER_CLAUDE
             TIMVISHER_CODEX
-            TIMVISHER_NTMUX3_AI_AGENT
-            TIMVISHER_NTMUX3_AI_AGENT_INITIAL_PROMPT
+            TIMVISHER_AGENT_SHELL_AGENT
+            TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE
+            TIMVISHER_NTMUX3_EXECUTION
         )
         local -a env_unsets=()
         local agent_env_var
@@ -160,7 +164,12 @@ function new_tmux_session {
             echo "# Unable to create tmux session $session_name." >&2
             return 1
         fi
-        tmux send-keys -t="$session_name":editor 'emacs'
+        local editor_command='' editor_env
+        for editor_env in "${ntmux3__editor_env[@]}"
+        do
+            editor_command+="${editor_env%%=*}=$(printf '%q' "${editor_env#*=}") "
+        done
+        tmux send-keys -t="$session_name":editor -l "${editor_command}emacs"
         if [[ -n $target_file ]]
         then
             tmux send-keys -t="$session_name":editor " '${target_file}'"
@@ -318,9 +327,9 @@ function ntmux3__usage() {
     echo '  new branch.  branch-ish may be relative: a bare branch name is resolved against org/repo.' >&2
     echo '  get-editor-pid prints the pid of the Emacs in a session'"'"'s editor window; the session is a' >&2
     echo '  name, or a path whose session ntmux3 would use, and defaults to the current worktree'"'"'s.' >&2
-    echo '  TIMVISHER_NTMUX3_AI_AGENT=claude|codex starts that agent-shell in a new session'"'"'s editor' >&2
-    echo '  Emacs, submitting TIMVISHER_NTMUX3_AI_AGENT_INITIAL_PROMPT (setting only the prompt means' >&2
-    echo '  claude).  With -d ntmux3 waits for it and reports it; otherwise it starts in the background.' >&2
+    echo '  TIMVISHER_AGENT_SHELL_AGENT=claude|codex starts that agent-shell in a new session'"'"'s editor' >&2
+    echo '  Emacs, submitting the contents of TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE (setting only the' >&2
+    echo '  file means claude).  With -d, or -T under an agent, ntmux3 waits for it and reports it.' >&2
     return 1
 }
 
@@ -369,11 +378,12 @@ function ntmux3__terminal_number() {
 }
 
 function ntmux3__wait_for_terminal() {
-    local log=$1
-    local poll deadline startup_deadline
+    local log=$1 execution=$2 agent=$3
+    local poll deadline startup_deadline agent_deadline
     poll=$(ntmux3__terminal_number "${TIMVISHER_NTMUX3_TERMINAL_POLL:-}" 5)
     deadline=$(ntmux3__terminal_number "${TIMVISHER_NTMUX3_TERMINAL_DEADLINE:-}" 3600)
     startup_deadline=$(ntmux3__terminal_number "${TIMVISHER_NTMUX3_TERMINAL_STARTUP_DEADLINE:-}" 60)
+    agent_deadline=$(ntmux3__terminal_number "${TIMVISHER_NTMUX3_AGENT_DEADLINE:-}" 240)
     (( deadline += SECONDS ))
     (( startup_deadline += SECONDS ))
 
@@ -382,8 +392,18 @@ function ntmux3__wait_for_terminal() {
     ntmux3__tail_pid=$!
 
     local started='' started_pid='' partial='' line instruction verdict timeout rc result=''
+    local ready_session='' agent_since=''
     while [[ -z $result ]]
     do
+        if [[ -n $ready_session ]] &&
+            { [[ -s $(ntmux3__agent_record "$execution") ]] || (( agent_since + agent_deadline <= SECONDS )); }
+        then
+            printf '%s\n' "$ready_session"
+            result=0
+            ntmux3__report_agent "$execution" "$ready_session" "$agent" "$agent_deadline" || result=1
+            break
+        fi
+
         if (( deadline <= SECONDS ))
         then
             aictl_error \
@@ -433,8 +453,13 @@ function ntmux3__wait_for_terminal() {
                     started_pid=$(jq -r '.pid // empty' <<<"$verdict")
                     ;;
                 ready)
-                    jq -r .session <<<"$verdict"
-                    result=0
+                    ready_session=$(jq -r .session <<<"$verdict")
+                    if [[ -z $agent ]]
+                    then
+                        printf '%s\n' "$ready_session"
+                        result=0
+                    fi
+                    agent_since=$SECONDS
                     ;;
                 failed)
                     result=1
@@ -443,7 +468,7 @@ function ntmux3__wait_for_terminal() {
         elif (( 128 < rc ))
         then
             partial+=$line
-            if [[ -n $started_pid ]] && ! kill -0 "$started_pid" 2>/dev/null
+            if [[ -z $ready_session && -n $started_pid ]] && ! kill -0 "$started_pid" 2>/dev/null
             then
                 aictl_error \
                     --code "$NTMUX3_CODE_TERMINAL_CLOSED" \
@@ -465,38 +490,65 @@ function ntmux3__wait_for_terminal() {
 }
 
 function ntmux3__terminal() (
-    local log='' ntmux3__tail_pid=''
-    trap '[[ -n $ntmux3__tail_pid ]] && kill "$ntmux3__tail_pid" 2>/dev/null; [[ -n $log ]] && rm -f -- "$log"' EXIT
+    local ntmux3__tail_pid=''
+    trap '[[ -n $ntmux3__tail_pid ]] && kill "$ntmux3__tail_pid" 2>/dev/null' EXIT
     trap 'exit 130' INT
     trap 'exit 129' HUP
     trap 'exit 143' TERM
 
-    local command
+    local agent=${TIMVISHER_AGENT_SHELL_AGENT-}
+    local prompt_file=${TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE-}
+
+    local command execution=''
     command="cd $(printf '%q' "$PWD") && "
 
-    if [[ -n ${TIMVISHER_AGENT:-} ]]
+    if [[ -n ${TIMVISHER_AGENT:-} || -n $agent || -n $prompt_file ]]
     then
-        log=$(mktemp "${TMPDIR:-/tmp}/ntmux3-terminal.XXXXXX") ||
-            {
-                ntmux3__fail 'Unable to create the instruction log for ntmux3 -T'
-                return 1
-            }
-        command+="TIMVISHER_AICTL_LOG=$(printf '%q' "$log") "
+        execution=$(ntmux3__execution) || return 1
+        command+="TIMVISHER_NTMUX3_EXECUTION=${execution} "
     fi
 
-    local agent_var
-    for agent_var in TIMVISHER_NTMUX3_AI_AGENT TIMVISHER_NTMUX3_AI_AGENT_INITIAL_PROMPT
-    do
-        if [[ -n ${!agent_var-} ]]
-        then
-            command+="${agent_var}=$(printf '%q' "${!agent_var}") "
-        fi
-    done
+    if [[ -n $agent ]]
+    then
+        command+="TIMVISHER_AGENT_SHELL_AGENT=$(printf '%q' "$agent") "
+    fi
+
+    if [[ -n $prompt_file ]]
+    then
+        prompt_file=$(ntmux3__execution_prompt "$execution" "$prompt_file") || return 1
+        command+="TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE=$(printf '%q' "$prompt_file") "
+    fi
 
     command+=ntmux3
     if (( 0 < $# ))
     then
         command+=$(printf ' %q' "$@")
+    fi
+
+    # Refused, not typed: the line reaches the tty before the window's
+    # shell reads it, so it waits in the canonical line buffer, which holds
+    # MAX_CANON (1024 bytes on macOS) with its newline and drops the rest.
+    local bytes
+    bytes=$(printf '%s\n' "$command" | wc -c)
+    if (( 1024 < bytes ))
+    then
+        aictl_error \
+            --code "$NTMUX3_CODE_TERMINAL_COMMAND_TOO_LONG" \
+            --message "The command for the terminal window is $(( bytes )) bytes with its newline, over the 1024 a terminal takes before its shell reads it, so nothing was typed: ${command}" \
+            --suggestion "Run ntmux3 from a shorter directory, or use ntmux3 -d" \
+            --doc "ai/HOME/.agents/skills/worktree/SKILL.md"
+        return 1
+    fi
+
+    local log=''
+    if [[ -n ${TIMVISHER_AGENT:-} ]]
+    then
+        log="$(ntmux3__executions_dir ntmux3)/${execution}/log"
+        if ! : >> "$log"
+        then
+            ntmux3__fail "Unable to create the instruction log '${log}' for ntmux3 -T"
+            return 1
+        fi
     fi
 
     local applescript_command=${command//\\/\\\\}
@@ -516,7 +568,11 @@ function ntmux3__terminal() (
         return 0
     fi
 
-    ntmux3__wait_for_terminal "$log"
+    if [[ -z $agent && -n $prompt_file ]]
+    then
+        agent=claude
+    fi
+    ntmux3__wait_for_terminal "$log" "$execution" "$agent"
 )
 
 # Return 0 if $1 is a working tree backed by one of timvisher_git's
@@ -867,55 +923,157 @@ function ntmux3__get_editor_pid() {
     return 1
 }
 
-function ntmux3__start_agent() {
-    local session_name=$1 agent=$2 prompt=$3 deadline=${4:-120}
+function ntmux3__executions_dir() {
+    printf '%s/timvisher/%s/executions\n' "${XDG_STATE_HOME:-${HOME}/.local/state}" "$1"
+}
 
-    # Probes after-init-time rather than any answer: init starts the
-    # server partway through, and whatever in the rest of init reads
-    # process output (sleep-for, a package fetch) answers a bare t early,
-    # leaving the start's own eval to time out behind the rest of init.
-    local emacs_pid='' ready=''
-    SECONDS=0
-    until [[ $ready == t ]] || (( deadline < SECONDS ))
+# Plain mkdir, not -p, for the id's own directories, so two runs in the
+# same second cannot share one: the loser waits for the next second.
+function ntmux3__execution_mint() {
+    local ntmux3_dir agent_dir
+    ntmux3_dir=$(ntmux3__executions_dir ntmux3)
+    agent_dir=$(ntmux3__executions_dir agent-shell)
+    if ! mkdir -p -- "$ntmux3_dir" "$agent_dir"
+    then
+        ntmux3__fail "Unable to create the execution directories '${ntmux3_dir}' and '${agent_dir}'."
+        return 1
+    fi
+
+    local id _
+    for _ in {1..5}
     do
-        ready=''
-        if emacs_pid=$(ntmux3__get_editor_pid "$session_name" 2>/dev/null)
+        id=$(timvisher_date now +%FT-%H-%M-%S%z)
+        if mkdir -m 700 -- "${ntmux3_dir}/${id}" 2>/dev/null
         then
-            ready=$(timvisher_emacs server eval --timeout 5 "$emacs_pid" '(and after-init-time t)' 2>/dev/null)
+            if mkdir -m 700 -- "${agent_dir}/${id}" 2>/dev/null
+            then
+                printf '%s\n' "$id"
+                return 0
+            fi
+            rmdir -- "${ntmux3_dir}/${id}"
         fi
-        [[ $ready == t ]] || sleep 1
+        sleep 1
     done
 
-    if [[ $ready != t ]]
+    ntmux3__fail "Unable to create a new execution directory under '${ntmux3_dir}' and '${agent_dir}'."
+    return 1
+}
+
+function ntmux3__execution() {
+    local id=${TIMVISHER_NTMUX3_EXECUTION:-}
+    if [[ -z $id ]]
+    then
+        ntmux3__execution_mint
+        return
+    fi
+
+    if [[ ! $id =~ ^[0-9A-Za-z+-]+$ ]]
+    then
+        ntmux3__fail "TIMVISHER_NTMUX3_EXECUTION '${id}' is not an execution id."
+        return 1
+    fi
+
+    local dir
+    for dir in "$(ntmux3__executions_dir ntmux3)/${id}" "$(ntmux3__executions_dir agent-shell)/${id}"
+    do
+        if [[ ! -d $dir ]] && ! (umask 077 && mkdir -p -- "$dir")
+        then
+            ntmux3__fail "Unable to create the execution directory '${dir}'."
+            return 1
+        fi
+    done
+    printf '%s\n' "$id"
+}
+
+# Copied rather than used where it is: the command -T types points at it,
+# and the caller's file may be gone when that command is rerun.
+function ntmux3__execution_prompt() {
+    local id=$1 source=$2
+    local copy
+    copy="$(ntmux3__executions_dir agent-shell)/${id}/prompt.md"
+
+    if [[ ! -f $source || ! -r $source ]]
+    then
+        ntmux3__fail "The initial prompt file '${source}' is not a readable file."
+        return 1
+    fi
+
+    if [[ ! $source -ef $copy ]] && ! cp -- "$source" "$copy"
+    then
+        ntmux3__fail "Unable to copy the initial prompt file '${source}' to '${copy}'."
+        return 1
+    fi
+    printf '%s\n' "$copy"
+}
+
+function ntmux3__agent_record() {
+    printf '%s/%s/agent-shell.json\n' "$(ntmux3__executions_dir ntmux3)" "$1"
+}
+
+function ntmux3__report_agent() {
+    local id=$1 session_name=$2 agent=$3 waited=$4
+    local record by_hand
+    record=$(ntmux3__agent_record "$id")
+    by_hand="timvisher_emacs agent-shell start --emacs \$(ntmux3 get-editor-pid '${session_name}') --agent ${agent}"
+
+    if [[ ! -s $record ]]
     then
         aictl_error \
-            --code ntmux3_agent_not_started \
-            --message "The editor Emacs of '${session_name}' did not answer on its server with init finished within ${deadline}s, so no ${agent} agent-shell was started." \
-            --suggestion "Start it by hand: timvisher_emacs agent-shell start --emacs \$(ntmux3 get-editor-pid '${session_name}') --agent ${agent}" \
+            --code "$NTMUX3_CODE_AGENT_NOT_STARTED" \
+            --message "The editor Emacs of '${session_name}' reported no ${agent} agent-shell within ${waited}s." \
+            --suggestion "Look in that Emacs's *Warnings* buffer, then start it by hand: ${by_hand}" \
             --doc "ai/HOME/.agents/skills/worktree/SKILL.md"
         return 1
     fi
 
-    local -a prompt_args=()
-    local prompt_file=''
-    if [[ -n $prompt ]]
+    if [[ $(jq -r '.state // empty' "$record" 2>/dev/null) != started ]]
     then
-        prompt_file=$(mktemp "${TMPDIR:-/tmp}/x.ntmux3-prompt.XXXXXX") || return 1
-        printf '%s\n' "$prompt" > "$prompt_file" || { rm -f -- "$prompt_file"; return 1; }
-        prompt_args=(--prompt-file "$prompt_file")
+        local message
+        message=$(jq -r '.message // empty' "$record" 2>/dev/null)
+        if [[ -z $message ]]
+        then
+            message="The editor Emacs of '${session_name}' wrote an agent-shell record ntmux3 cannot read: '${record}'."
+        fi
+        aictl_error \
+            --code "$NTMUX3_CODE_AGENT_NOT_STARTED" \
+            --message "$message" \
+            --suggestion "Start it by hand: ${by_hand}" \
+            --doc "ai/HOME/.agents/skills/worktree/SKILL.md"
+        return 1
     fi
 
-    local started rc
-    started=$(timvisher_emacs agent-shell start --emacs "$emacs_pid" --agent "$agent" "${prompt_args[@]}")
-    rc=$?
-    [[ -z $prompt_file ]] || rm -f -- "$prompt_file"
-    (( 0 == rc )) || return "$rc"
+    local identity='{}'
+    if [[ $(jq -r .agent "$record") == claude ]]
+    then
+        identity=$(timvisher_emacs agent-shell identify "$(jq -r .session_id "$record")" 2>/dev/null) ||
+            identity='{}'
+    fi
 
+    local data
+    data=$(jq -c --argjson identity "$identity" \
+        'del(.state) + {name: ($identity.name // null), ref: ($identity.ref // null)}' "$record") ||
+        {
+            ntmux3__fail "Unable to read the agent-shell record '${record}'."
+            return 1
+        }
     aictl_info \
-        --code ntmux3_agent_started \
-        --message "Started a ${agent} agent-shell in the editor Emacs of '${session_name}': $(jq -r '"\(.name // .session_id) [\(.ref // "no ref")]"' <<< "$started")." \
-        --data "$(jq -c . <<< "$started")" \
+        --code "$NTMUX3_CODE_AGENT_STARTED" \
+        --message "Started a $(jq -r .agent <<< "$data") agent-shell in the editor Emacs of '${session_name}': $(jq -r '"\(.name // .session_id) [\(.ref // "no ref")]"' <<< "$data")." \
+        --data "$data" \
         --doc "ai/HOME/.agents/skills/worktree/SKILL.md"
+}
+
+function ntmux3__await_agent() {
+    local id=$1 session_name=$2 agent=$3
+    local deadline record start=$SECONDS
+    deadline=$(ntmux3__terminal_number "${TIMVISHER_NTMUX3_AGENT_DEADLINE:-}" 240)
+    record=$(ntmux3__agent_record "$id")
+
+    until [[ -s $record ]] || (( start + deadline <= SECONDS ))
+    do
+        sleep 1
+    done
+    ntmux3__report_agent "$id" "$session_name" "$agent" "$deadline"
 }
 
 # Only new sessions get an agent: re-attaching to an existing session
@@ -923,9 +1081,9 @@ function ntmux3__start_agent() {
 function ntmux3__new_session() {
     local detached=$1 session_name=$2 target=$3
 
-    local agent=${TIMVISHER_NTMUX3_AI_AGENT-}
-    local prompt=${TIMVISHER_NTMUX3_AI_AGENT_INITIAL_PROMPT-}
-    if [[ -z $agent && -n $prompt ]]
+    local agent=${TIMVISHER_AGENT_SHELL_AGENT-}
+    local prompt_file=${TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE-}
+    if [[ -z $agent && -n $prompt_file ]]
     then
         agent=claude
     fi
@@ -936,27 +1094,34 @@ function ntmux3__new_session() {
         return
     fi
 
-    if [[ -n $detached ]]
+    case $agent in
+        claude|codex)
+            ;;
+        *)
+            ntmux3__fail "TIMVISHER_AGENT_SHELL_AGENT '${agent}' is not claude or codex."
+            return 1
+            ;;
+    esac
+
+    local execution
+    execution=$(ntmux3__execution) || return 1
+
+    local -a ntmux3__editor_env=("TIMVISHER_AGENT_SHELL_AGENT=${agent}")
+    if [[ -n $prompt_file ]]
     then
-        ntmux -d "$session_name" "$target" || return
-        ntmux3__start_agent "$session_name" "$agent" "$prompt"
+        prompt_file=$(ntmux3__execution_prompt "$execution" "$prompt_file") || return 1
+        ntmux3__editor_env+=("TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE=${prompt_file}")
+    fi
+    ntmux3__editor_env+=("TIMVISHER_NTMUX3_EXECUTION=${execution}")
+
+    if [[ -z $detached ]]
+    then
+        ntmux "$session_name" "$target"
         return
     fi
 
-    # Attaching blocks until the session is detached, so the agent start
-    # runs in the background, before the attach, and reports a failure as
-    # a notification because nobody is reading its output.
-    local log_dir=${XDG_STATE_HOME:-${HOME}/.local/state}/timvisher/ntmux3
-    mkdir -p -- "$log_dir" || return
-    (
-        if ! ntmux3__start_agent "$session_name" "$agent" "$prompt"
-        then
-            timvisher_notify 'ntmux3: agent-shell not started' \
-                "No ${agent} agent-shell was started in '${session_name}'; see ${log_dir}/agent-start.log"
-        fi
-    ) >> "${log_dir}/agent-start.log" 2>&1 &
-    disown
-    ntmux "$session_name" "$target"
+    ntmux -d "$session_name" "$target" || return
+    ntmux3__await_agent "$execution" "$session_name" "$agent"
 }
 
 function ntmux3__history() {
@@ -1036,6 +1201,14 @@ function ntmux3() {
     then
         ntmux3__fail 'ntmux3 -d cannot be combined with -T: the terminal window has to attach to report that its session is ready.'
         return
+    fi
+
+    if [[ -n ${TIMVISHER_NTMUX3_EXECUTION:-} && -z ${TIMVISHER_AICTL_LOG:-} ]]
+    then
+        local execution
+        execution=$(ntmux3__execution) || return 1
+        local -x TIMVISHER_AICTL_LOG
+        TIMVISHER_AICTL_LOG="$(ntmux3__executions_dir ntmux3)/${execution}/log"
     fi
 
     if [[ -n ${TIMVISHER_AICTL_LOG:-} ]]
