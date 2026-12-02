@@ -36,8 +36,9 @@ agent_env_vars=(
   TIMVISHER_AICTL_LOG
   TIMVISHER_CLAUDE
   TIMVISHER_CODEX
-  TIMVISHER_NTMUX3_AI_AGENT
-  TIMVISHER_NTMUX3_AI_AGENT_INITIAL_PROMPT
+  TIMVISHER_AGENT_SHELL_AGENT
+  TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE
+  TIMVISHER_NTMUX3_EXECUTION
 )
 
 t_dir=
@@ -62,8 +63,10 @@ fi
 stub_bin="${t_dir}/bin"
 fake_home="${t_dir}/home"
 session_dir="${t_dir}/session"
-pane_env="${t_dir}/pane.env"
-if ! mkdir -p "$stub_bin" "$fake_home" "$session_dir"
+pane_env="${t_dir}/session.env"
+agent_session_dir="${t_dir}/agent session"
+agent_pane_env="${t_dir}/agent session.env"
+if ! mkdir -p "$stub_bin" "$fake_home" "$session_dir" "$agent_session_dir"
 then
   echo "mkdir failed under '${t_dir}'" >&2
   exit 1
@@ -71,7 +74,8 @@ fi
 
 cat > "${stub_bin}/emacs" <<STUB
 #!/usr/bin/env bash
-env > '${pane_env}.tmp' && mv '${pane_env}.tmp' '${pane_env}'
+out="${t_dir}/\${PWD##*/}.env"
+env > "\${out}.tmp" && mv "\${out}.tmp" "\$out"
 STUB
 chmod +x "${stub_bin}/emacs"
 
@@ -103,13 +107,22 @@ start_session() (
   export TIMVISHER_AICTL_LOG="${t_dir}/aictl.log"
   export TIMVISHER_CLAUDE=true
   export TIMVISHER_CODEX=true
+  export TIMVISHER_AGENT_SHELL_AGENT=codex
+  export TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE=/tmp/x.leaked-prompt
+  export TIMVISHER_NTMUX3_EXECUTION=leaked
   # shellcheck source=/dev/null
   source "${funcs_dir}/logging.bash"
   # shellcheck source=/dev/null
   source "${funcs_dir}/aictl.bash"
   # shellcheck source=/dev/null
   source "${funcs_dir}/tmux.bash"
-  new_tmux_session agent_env "$session_dir" '' true
+  new_tmux_session agent_env "$session_dir" '' true || return
+  local -a ntmux3__editor_env=(
+    TIMVISHER_AGENT_SHELL_AGENT=claude
+    "TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE=${t_dir}/it's a \"prompt\".md"
+    TIMVISHER_NTMUX3_EXECUTION=2026-12-02T-09-07-04-0500
+  )
+  new_tmux_session agent_emacs "$agent_session_dir" '' true
 )
 
 timvisher_tests_with_home "$fake_home" start_session >/dev/null 2>&1
@@ -174,6 +187,34 @@ do
     pass "${var} is not in the editor pane's environment"
   fi
 done
+
+for (( i = 0; i < 100; i += 1 ))
+do
+  [[ -s $agent_pane_env ]] && break
+  sleep 0.1
+done
+
+run_test
+want_editor_env="TIMVISHER_AGENT_SHELL_AGENT=claude
+TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE=${t_dir}/it's a \"prompt\".md
+TIMVISHER_NTMUX3_EXECUTION=2026-12-02T-09-07-04-0500"
+got_editor_env=$(grep -E '^(TIMVISHER_AGENT_SHELL|TIMVISHER_NTMUX3)' "$agent_pane_env" 2>/dev/null | sort)
+if [[ $got_editor_env == "$want_editor_env" ]]
+then
+  pass "the editor Emacs gets the agent variables it is given, quoted"
+else
+  fail "editor Emacs agent variables: got '${got_editor_env}'"
+fi
+
+run_test
+session_env=$(env -u TMUX TMUX_TMPDIR="$t_dir" tmux show-environment -t '=agent_emacs' 2>&1)
+global_env=$(env -u TMUX TMUX_TMPDIR="$t_dir" tmux show-environment -g 2>&1)
+if ! grep -qE '^(TIMVISHER_AGENT_SHELL|TIMVISHER_NTMUX3)' <<<"${session_env}"$'\n'"${global_env}"
+then
+  pass "the editor Emacs's agent variables stay out of the tmux session and global environments"
+else
+  fail "agent variables in the tmux environment: session '${session_env}' global '${global_env}'"
+fi
 
 echo
 echo "Results: ${tests} tests, ${failures} failures"
