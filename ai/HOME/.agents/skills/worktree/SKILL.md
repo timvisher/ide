@@ -66,9 +66,18 @@ ntmux3 -d timvisher-dd agent-shell-plus timvisher/my-feature
 ## Opening a worktree in a terminal window (-T)
 
 `-T` opens a new terminal window (Ghostty, via the `timvisher
-Terminal` AppleScript library) running plain `ntmux3 <args>`, so the
-human watches the clone and ends up attached to the tmux session.
+Terminal` AppleScript library) and types a readable `ntmux3 <args>`
+command into it, so the human watches the clone, ends up attached to
+the tmux session, and has the command in their history to rerun.
 Use it when the human asked to see or use the worktree themselves.
+
+The typed command carries `cd <your directory> &&`, then
+`TIMVISHER_NTMUX3_EXECUTION=<id>` when there is an agent to start or a
+waiter, and the agent variables (see "Starting an agent-shell in a
+worktree"), with the prompt as the path of its copy in the execution,
+never its text. A terminal takes only 1024 bytes before its shell
+reads them, so `-T` refuses a longer command with
+`ntmux3_terminal_command_too_long` and types nothing.
 
 ```bash
 source ~/.bashrc && session_name=$(ntmux3 -T org/repo/branch-name)
@@ -78,15 +87,20 @@ From an agent (`TIMVISHER_AGENT` set), `-T` gives you the same contract
 as `-d`:
 
 - It **blocks** until ntmux3 in the window has created the session
-  or failed. That spans the whole clone, so use `run_in_background`
-  or a long timeout.
+  or failed, and, when you asked for an agent, until the window's
+  Emacs reports it as `-d` would. That spans the whole clone, so use
+  `run_in_background` or a long timeout.
 - **stdout**: the tmux session name.
 - **stderr**: the window's aictl instructions, streamed live —
   `ntmux3_started`, `ntmux3_worktree_building`,
   `ntmux3_worktree_ready`, `ntmux3_session_ready` (with
-  `data.session` and `data.path`), or `ntmux3_failed`.
-- **exit status**: 0 once the session is ready, 1 otherwise. The
-  failure codes:
+  `data.session` and `data.path`), or `ntmux3_failed`, then
+  `ntmux3_agent_started` or `ntmux3_agent_not_started` for an agent.
+  The window's ntmux3 also writes them to the execution's log,
+  `$XDG_STATE_HOME/timvisher/ntmux3/executions/<id>/log`, which is kept.
+- **exit status**: 0 once the session (and any agent) is ready, 1
+  otherwise. A session that is ready is printed even when its agent
+  is not. The failure codes:
   - `ntmux3_failed`: ntmux3 in the window stopped before the session
     was ready — an error, an early return, or an interrupt.
   - `ntmux3_terminal_closed`: ntmux3 in the window died without
@@ -100,6 +114,9 @@ as `-d`:
   - `ntmux3_terminal_log_lost`: the instruction stream from the
     window ended unexpectedly.
   - `ntmux3_terminal_open_failed`: no window opened.
+  - `ntmux3_terminal_command_too_long`: nothing was typed.
+  - `ntmux3_agent_not_started`: the session is ready but its agent is
+    not (see below).
 
 ntmux3 runs in the window from your current working directory, so
 relative paths mean the same thing they would with `-d`.
@@ -181,24 +198,30 @@ left alone rather than re-stacked, and an interrupted stack (an
 ## Starting an agent-shell in a worktree
 
 To have a new session start an agent-shell in its editor Emacs, set
-the agent (and optionally a first prompt) for that one invocation:
+the agent, a first prompt file, or both, for that one invocation:
 
 ```bash
-source ~/.bashrc && TIMVISHER_NTMUX3_AI_AGENT=claude \
-  TIMVISHER_NTMUX3_AI_AGENT_INITIAL_PROMPT='From the ... agent (session ...): ...' \
+source ~/.bashrc && TIMVISHER_AGENT_SHELL_AGENT=claude \
+  TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE=/tmp/x.prompt \
   ntmux3 -d org/repo/branch-name
 ```
 
-- `claude` or `codex`; setting only the prompt means `claude`.
-- With `-d`, ntmux3 waits for the agent and reports it as an
-  `ntmux3_agent_started` instruction whose `data` has its `session_id`,
-  `name` and `ref`. It fails with `ntmux3_agent_not_started` when the
-  editor Emacs has not answered on its server with init finished within
-  120s, or with `timvisher_emacs agent-shell start`'s own
-  error (such as `timvisher_emacs_start_pending`) when the start fails.
-- Without `-d` it starts the agent in the background and attaches; a
-  failure lands in `$XDG_STATE_HOME/timvisher/ntmux3/agent-start.log`
-  and a notification.
+- `claude` or `codex`; setting only the prompt file means `claude`.
+  Write the prompt to a file outside any worktree. ntmux3 copies it to
+  `$XDG_STATE_HOME/timvisher/agent-shell/executions/<id>/prompt.md`,
+  which is kept, so yours can go once ntmux3 returns.
+- ntmux3 starts the editor Emacs with those variables and
+  `TIMVISHER_NTMUX3_EXECUTION=<id>`. The Emacs takes them out of its
+  environment, starts the agent once its startup is done, and writes
+  the outcome to `$XDG_STATE_HOME/timvisher/ntmux3/executions/<id>/agent-shell.json`.
+  A failure is also a warning in that Emacs's `*Warnings*` buffer.
+- With `-d` (and `-T` under an agent), ntmux3 waits for that outcome
+  and reports it as an `ntmux3_agent_started` instruction whose `data`
+  has its `session_id`, `buffer`, `emacs_pid`, and for claude its
+  `name` and `ref`. It fails with `ntmux3_agent_not_started`, carrying
+  the Emacs's reason, when the agent did not start, or when no outcome
+  arrived within `TIMVISHER_NTMUX3_AGENT_DEADLINE` seconds (default 240).
+- Without `-d`, ntmux3 attaches without waiting.
 - Only a session ntmux3 creates gets an agent. For an existing session,
   start one directly:
 

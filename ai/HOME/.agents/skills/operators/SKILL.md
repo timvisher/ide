@@ -54,7 +54,7 @@ description: Start a persistent operator, a temporary agent "team member" that w
    stopped can look perfectly healthy. The operator, the owner and Tim
    can all use it.
 6. **Start the operator** with the brief in references/brief.md,
-   through the `worktree` skill's `TIMVISHER_NTMUX3_AI_AGENT` variables
+   through the `worktree` skill's `TIMVISHER_AGENT_SHELL_*` variables
    or `timvisher_emacs agent-shell start` (`agent-shell-sessions`
    skill). Record it on the operation's bead: name, ref, session id.
 7. **Hold the operator to the contract** (below) and check its claims
