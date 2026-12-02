@@ -158,8 +158,9 @@ rc=$?
 check 'a named execution that is not an id is refused' \
       eval '(( rc == 1 )) && stderr_code ntmux3_failed && [[ ! -e $tmpdir/ntmux-calls ]]'
 
-cat > "$tmpdir/bin/date" <<'FAKE'
+cat > "$tmpdir/bin/timvisher_date" <<'FAKE'
 #!/usr/bin/env bash
+[[ $* == 'now +%FT-%H-%M-%S%z' ]] || exit 2
 n=$(( $(cat "$FAKE_DIR/date-calls" 2>/dev/null || echo 0) + 1 ))
 printf '%s' "$n" > "$FAKE_DIR/date-calls"
 printf '2026-12-02T-09-07-0%s-0500\n' "$n"
@@ -167,7 +168,7 @@ FAKE
 cat > "$tmpdir/bin/sleep" <<'FAKE'
 #!/usr/bin/env bash
 FAKE
-chmod +x "$tmpdir/bin/date" "$tmpdir/bin/sleep" || exit 1
+chmod +x "$tmpdir/bin/timvisher_date" "$tmpdir/bin/sleep" || exit 1
 rm -f -- "$tmpdir/date-calls"
 FAKE_DIR=$tmpdir PATH="$tmpdir/bin:$PATH" XDG_STATE_HOME=$tmpdir/collide \
   bash -c '
@@ -177,7 +178,7 @@ FAKE_DIR=$tmpdir PATH="$tmpdir/bin:$PATH" XDG_STATE_HOME=$tmpdir/collide \
 rc=$?
 check 'a new execution takes the next second when its id is taken' \
       eval '(( rc == 0 )) && [[ $(cat "$tmpdir/stdout") == 2026-12-02T-09-07-02-0500 ]] && [[ -d $tmpdir/collide/timvisher/agent-shell/executions/2026-12-02T-09-07-02-0500 ]] && [[ ! -e $tmpdir/collide/timvisher/agent-shell/executions/2026-12-02T-09-07-01-0500 ]]'
-rm -f -- "$tmpdir/bin/date" "$tmpdir/bin/sleep"
+rm -f -- "$tmpdir/bin/timvisher_date" "$tmpdir/bin/sleep"
 
 cat > "$tmpdir/bin/osascript" <<'FAKE'
 #!/usr/bin/env bash
