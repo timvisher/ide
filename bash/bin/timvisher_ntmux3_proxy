@@ -1,0 +1,313 @@
+#!/usr/bin/env bash
+
+show_help() {
+  cat <<'HELP'
+Usage: timvisher_ntmux3_proxy --host <host> --execution <id> --log <file> -- <ntmux3 target>...
+       timvisher_ntmux3_proxy --host <host> --execution <id> --log <file> --session <session>
+
+The pane runner of an ntmux3 -W proxy session; ntmux3 -W starts it in the
+pane, so run it only there ($TMUX_PANE names the proxy).
+
+With a target, it runs 'ntmux3 <target>' on <host> under mosh, with
+TIMVISHER_NTMUX3_EXECUTION=<id>, and follows <host>'s
+ntmux3/executions/<id>/log over ssh. When <host> reports
+ntmux3_session_ready it renames the proxy to '<host>|<session>', or, when
+a proxy of that name already exists, moves this one's clients there and
+detaches its own client on <host>. Every other instruction from <host>
+but ntmux3_started is appended to <file>, then this runner's own
+ntmux3_session_ready, or ntmux3_failed when <host> fails, reports no
+start in time (TIMVISHER_NTMUX3_REMOTE_STARTUP_DEADLINE, default 120s),
+no session in time (TIMVISHER_NTMUX3_REMOTE_DEADLINE, default 3600s), or
+mosh exits first. On failure the pane waits for Enter.
+
+With --session, it attaches to <session> on <host> without resolving
+anything.
+
+The host's ssh destination and ssh and mosh options come from
+'timvisher_ntmux3_remote host <host>'.
+HELP
+}
+
+usage() {
+  show_help >&2
+}
+
+# shellcheck source=/dev/null
+source ~/.functions/aictl.bash || {
+  echo 'Unable to source aictl functions' >&2
+  exit 1
+}
+
+host='' execution='' log='' session=''
+while (( 0 < $# ))
+do
+  case $1 in
+    -h|--help)
+      show_help
+      exit 0
+      ;;
+    --host|--execution|--log|--session)
+      if [[ -z ${2-} ]]
+      then
+        usage
+        exit 1
+      fi
+      case $1 in
+        --host) host=$2 ;;
+        --execution) execution=$2 ;;
+        --log) log=$2 ;;
+        --session) session=$2 ;;
+      esac
+      shift 2
+      ;;
+    --)
+      shift
+      break
+      ;;
+    *)
+      usage
+      printf "Unknown argument '%s'\n" "$1" >&2
+      exit 1
+      ;;
+  esac
+done
+
+if [[ -z $host || -z $execution || -z $log ]] ||
+     { [[ -n $session ]] && (( 0 < $# )); } || { [[ -z $session ]] && (( 0 == $# )); }
+then
+  usage
+  exit 1
+fi
+
+if [[ -z ${TMUX_PANE-} ]]
+then
+  echo "timvisher_ntmux3_proxy runs only in an ntmux3 -W proxy pane (\$TMUX_PANE is unset)." >&2
+  exit 1
+fi
+
+export TIMVISHER_AICTL_LOG=$log
+doc=ai/HOME/.agents/skills/worktree/SKILL.md
+state_file="${log%/*}/proxy.state"
+
+emit() {
+  local level=$1
+  shift
+  "aictl_${level}" "$@" --doc "$doc" 2> /dev/null
+}
+
+fail() {
+  printf '%s\n' "$1" > "${state_file}.reason"
+  printf 'failed\n' > "$state_file"
+  tmux set-option -t "$sid" @ntmux3_name failed 2> /dev/null
+  emit error --code ntmux3_failed --message "$1"
+}
+
+state() {
+  cat -- "$state_file" 2> /dev/null
+}
+
+hold() {
+  printf '\n%s\n' "$(cat -- "${state_file}.reason" 2> /dev/null)" >&2
+  if [[ -t 0 ]]
+  then
+    read -r -p 'Press Enter to close this pane. ' _
+  fi
+}
+
+find_session() {
+  local want=$1 id name
+  while IFS=' ' read -r id name
+  do
+    if [[ $name == "$want" ]]
+    then
+      printf '%s\n' "$id"
+      return 0
+    fi
+  done < <(tmux list-sessions -F '#{session_id} #{session_name}' 2> /dev/null)
+  return 1
+}
+
+if ! sid=$(tmux display-message -p -t "$TMUX_PANE" '#{session_id}')
+then
+  echo "Unable to find the tmux session of pane '${TMUX_PANE}'." >&2
+  exit 1
+fi
+
+printf 'pending\n' > "$state_file"
+emit info --code ntmux3_started --message "timvisher_ntmux3_proxy started in process $$." --data "{\"pid\":$$}"
+
+if ! description=$(timvisher_ntmux3_remote host "$host") ||
+     ! dest=$(jq -er .ssh <<< "$description") ||
+     ! readarray -t ssh_options < <(jq -r '.ssh_options // [] | .[]' <<< "$description") ||
+     ! readarray -t mosh_options < <(jq -r '.mosh_options // [] | .[]' <<< "$description")
+then
+  fail "timvisher_ntmux3_remote could not describe host '${host}'."
+  hold
+  exit 1
+fi
+
+rssh() {
+  # shellcheck disable=SC2029 # the arguments are quoted for the host
+  ssh ${ssh_options[@]+"${ssh_options[@]}"} "$dest" "$@"
+}
+
+ready() {
+  local remote_session=$1 final existing data
+  if [[ -z $remote_session ]]
+  then
+    fail "ntmux3 on '${host}' reported a session with no name."
+    return 1
+  fi
+  final="${host}|${remote_session}"
+  data=$(jq -nc --arg session "$final" --arg host "$host" --arg remote "$remote_session" \
+    '{session: $session, path: "", host: $host, remote_session: $remote}')
+  if existing=$(find_session "$final") && [[ $existing != "$sid" ]]
+  then
+    printf 'ready\n' > "$state_file"
+    emit info --code ntmux3_session_ready --message "tmux session '${final}' is ready; this run's proxy handed off to it." --data "$data"
+    local client
+    while IFS= read -r client
+    do
+      tmux switch-client -c "$client" -t "$existing" 2> /dev/null
+    done < <(tmux list-clients -t "$sid" -F '#{client_name}' 2> /dev/null)
+    detach_own_client "$remote_session" ||
+      tmux kill-session -t "$sid" 2> /dev/null
+    return 0
+  fi
+  if ! tmux rename-session -t "$sid" "$final"
+  then
+    fail "Unable to rename the proxy session to '${final}'."
+    return 1
+  fi
+  tmux set-option -t "$sid" @ntmux3_name "$remote_session" 2> /dev/null
+  printf 'ready\n' > "$state_file"
+  emit info --code ntmux3_session_ready --message "tmux session '${final}' is ready." --data "$data"
+}
+
+# Detached by its own execution id, not killed: a mosh-client killed on
+# this side leaves its mosh-server waiting on the host, holding one of
+# the few UDP ports, while a detach lets mosh end on both sides.
+detach_own_client() {
+  # shellcheck disable=SC2016 # expanded on the host
+  rssh bash -s -- "$(printf '%q' "$1")" "$(printf '%q' "$execution")" <<'REMOTE'
+want="TIMVISHER_NTMUX3_EXECUTION=$2"
+best='' best_created=0
+while read -r pid name created
+do
+  if tr '\0' '\n' < "/proc/${pid}/environ" 2> /dev/null | grep -qxF -- "$want" && (( best_created < created ))
+  then
+    best=$name
+    best_created=$created
+  fi
+done < <(tmux list-clients -t "=$1" -F '#{client_pid} #{client_name} #{client_created}' 2> /dev/null)
+[[ -n $best ]] && tmux detach-client -t "$best"
+REMOTE
+}
+
+if [[ -n $session ]]
+then
+  ready "$session" || {
+    hold
+    exit 1
+  }
+  if [[ $(state) != ready ]] || ! tmux has-session -t "$sid" 2> /dev/null
+  then
+    exit 0
+  fi
+  printf -v remote_command 'exec tmux attach-session -t %q' "=${session}"
+  mosh ${mosh_options[@]+"${mosh_options[@]}"} "$dest" -- bash -ic "$remote_command"
+  exit
+fi
+
+# shellcheck disable=SC2016 # expanded on the host
+if ! remote=$(rssh bash -s -- "$(printf '%q' "$execution")" <<'REMOTE'
+d=${XDG_STATE_HOME:-$HOME/.local/state}/timvisher/ntmux3/executions/$1
+(umask 077 && mkdir -p -- "$d") && : >> "$d/log" && printf '%s %s\n' "$(wc -c < "$d/log")" "$d/log"
+REMOTE
+) || [[ ! $remote =~ ^[[:space:]]*([0-9]+)\ (.+)$ ]]
+then
+  fail "Unable to prepare the execution log for '${execution}' on '${host}' over ssh."
+  hold
+  exit 1
+fi
+remote_offset=${BASH_REMATCH[1]}
+remote_log=${BASH_REMATCH[2]}
+
+follow_owner() {
+  local startup_deadline deadline line instruction code rc remote_started=''
+  startup_deadline=$(( SECONDS + ${TIMVISHER_NTMUX3_REMOTE_STARTUP_DEADLINE:-120} ))
+  deadline=$(( SECONDS + ${TIMVISHER_NTMUX3_REMOTE_DEADLINE:-3600} ))
+  while true
+  do
+    if [[ $(state) == pending ]]
+    then
+      if [[ -z $remote_started ]] && (( startup_deadline <= SECONDS ))
+      then
+        fail "ntmux3 on '${host}' never reported starting under execution '${execution}'. Its ntmux3 may predate execution ids."
+      elif (( deadline <= SECONDS ))
+      then
+        fail "ntmux3 on '${host}' reported no session under execution '${execution}' in time."
+      fi
+    fi
+    rc=0
+    IFS= read -r -t 5 line || rc=$?
+    if (( rc != 0 ))
+    then
+      (( 128 < rc )) || sleep 5
+      continue
+    fi
+    instruction=$(aictl_parse "$line") || continue
+    code=$(jq -r '.code // empty' <<< "$instruction")
+    case $code in
+      ntmux3_started)
+        remote_started=true
+        ;;
+      ntmux3_session_ready)
+        [[ $(state) == pending ]] || continue
+        ready "$(jq -r '.data.session // empty' <<< "$instruction")"
+        ;;
+      ntmux3_failed)
+        printf '%s\n' "$instruction" >> "$log"
+        [[ $(state) == pending ]] || continue
+        printf '%s\n' "$(jq -r '.message // "ntmux3 failed"' <<< "$instruction")" > "${state_file}.reason"
+        printf 'failed\n' > "$state_file"
+        tmux set-option -t "$sid" @ntmux3_name failed 2> /dev/null
+        ;;
+      *)
+        printf '%s\n' "$instruction" >> "$log"
+        ;;
+    esac
+  done
+}
+
+tail_pid='' watch_pid=''
+# shellcheck disable=SC2329 # run by the EXIT trap
+cleanup() {
+  [[ -z $watch_pid ]] || kill "$watch_pid" 2> /dev/null
+  [[ -z $tail_pid ]] || kill "$tail_pid" 2> /dev/null
+}
+trap cleanup EXIT
+
+exec {tail_fd}< <(exec ssh ${ssh_options[@]+"${ssh_options[@]}"} "$dest" "tail -c +$(( remote_offset + 1 )) -F $(printf '%q' "$remote_log")" 2> /dev/null)
+tail_pid=$!
+follow_owner <&"$tail_fd" 2> /dev/null &
+watch_pid=$!
+
+printf -v remote_command 'export TIMVISHER_NTMUX3_EXECUTION=%q; ntmux3' "$execution"
+for arg in "$@"
+do
+  printf -v remote_command '%s %q' "$remote_command" "$arg"
+done
+rc=0
+mosh ${mosh_options[@]+"${mosh_options[@]}"} "$dest" -- bash -ic "$remote_command" || rc=$?
+
+if [[ $(state) == pending ]]
+then
+  fail "mosh to '${host}' exited with status ${rc} before ntmux3 there reported a session."
+fi
+if [[ $(state) == failed ]]
+then
+  hold
+  exit 1
+fi
+exit "$rc"

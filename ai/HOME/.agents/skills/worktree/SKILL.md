@@ -9,6 +9,8 @@ description: Create and manage git worktrees via ntmux3, including detached (-d)
 - Spinning up a new worktree for a branch or PR.
 - Creating a worktree from an agent without stealing the terminal.
 - Opening a worktree for the human in a new terminal window (`-T`).
+- Putting the worktree and its session on another host, such as a
+  workspace (`-W`).
 - Starting an agent-shell with a prompt in a worktree's Emacs, in a new
   session or an existing one.
 - Understanding the worktree directory layout under ~/git/.
@@ -18,6 +20,8 @@ description: Create and manage git worktrees via ntmux3, including detached (-d)
 ```
 ntmux3 [-d | -T] [GitHub PR URL | org/repo[/branch] | path] [file]
 ntmux3 [-d | -T] org/repo/branch branch-ish
+ntmux3 [-d | -T] -W host target...
+ntmux3 [-d | -T] -W host --session session
 ntmux3 get-editor-pid [session | path]
 ntmux  [-d] [namespace/]session_name [base_dir | file]
 ```
@@ -127,6 +131,40 @@ that its session is ready.
 
 The first `-T` from a new process may trigger a macOS Automation
 permission prompt that the human has to approve.
+
+## On another host (-W)
+
+`-W host` decides where the worktree and session live; `-d`, `-T` or
+neither still decide how you attach, so all of them combine with it.
+ntmux3 on `host` resolves the target and owns the session; this host
+never works out its name. Locally you get a proxy session
+`host|pending/<execution>` whose one pane runs ntmux3 on `host` under
+mosh, and which is renamed `host|<session>` when `host` reports the
+session ready (through its `ntmux3/executions/<execution>/log`, which the
+proxy follows over ssh). The proxy has prefix `C-M-]`, so `C-]` reaches
+the remote tmux, and a dim status bar reading `host:<session>`.
+
+```bash
+source ~/.bashrc && session_name=$(ntmux3 -W <host> -d org/repo/branch)
+```
+
+- `-d` waits for the owner's session and prints the proxy's name
+  (`host|<session>`), passing the owner's instructions through on
+  stderr; on failure it kills the proxy.
+- Without `-d` you're attached to the pending proxy at once and watch it
+  build.
+- `-T` opens a window typing `ntmux3 -W host target`.
+- `--session <session>` attaches to an existing session on `host` by name,
+  resolving nothing.
+- A rerun that resolves to a session that already has a proxy hands off
+  to that one.
+- `-W` naming the host you're on is a plain local run.
+
+The host pieces (ssh destination and options, mosh options, which host
+this is) come from `timvisher_ntmux3_remote`, which an overlay provides;
+without one `-W` fails saying so. ntmux3 on `host` needs execution ids
+(`TIMVISHER_NTMUX3_EXECUTION`); an older one makes the proxy fail at its
+startup deadline.
 
 ## Stacked worktrees
 
