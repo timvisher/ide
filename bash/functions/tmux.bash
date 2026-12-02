@@ -1365,7 +1365,7 @@ function ntmux3__terminal_elsewhere() {
         shown=$name
     fi
 
-    if ! timvisher_ntmux3_remote window "$host" "$shown" "$execution"
+    if ! timvisher_ntmux3_remote window "$host" "$shown" "$execution" >&2
     then
         ntmux3__fail "tmux session '${name}' is ready here, but the laptop could not open a window on it; attach with ntmux3 -W ${host} --session ${shown} from the laptop."
         return 1

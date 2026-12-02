@@ -209,7 +209,7 @@ else
 fi
 
 mock_respond timvisher_ntmux3_remote --stdout pool-a -- self
-mock_respond timvisher_ntmux3_remote -- window pool-a local/session '*'
+mock_respond timvisher_ntmux3_remote --stdout 'pool-a|local/session' -- window pool-a local/session '*'
 mock_respond timvisher_ntmux3_remote -- window pool-w fake/session '*'
 mock_respond timvisher_ntmux3_remote --exit 1 -- window pool-a broken/session '*'
 tmux set-environment -g NTMUX3_TEST_RUNNER ready
