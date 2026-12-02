@@ -378,7 +378,7 @@ function ntmux3__terminal_number() {
 }
 
 function ntmux3__wait_for_terminal() {
-    local log=$1 execution=$2 agent=$3
+    local log=$1 execution=$2 agent=$3 offset=${4:-0} subject=${5:-'ntmux3 in the terminal window'}
     local poll deadline startup_deadline agent_deadline
     poll=$(ntmux3__terminal_number "${TIMVISHER_NTMUX3_TERMINAL_POLL:-}" 5)
     deadline=$(ntmux3__terminal_number "${TIMVISHER_NTMUX3_TERMINAL_DEADLINE:-}" 3600)
@@ -388,7 +388,12 @@ function ntmux3__wait_for_terminal() {
     (( startup_deadline += SECONDS ))
 
     local tail_fd
-    exec {tail_fd}< <(exec tail -n +1 -F "$log" 2>/dev/null)
+    local -a from=(-n +1)
+    if (( 0 < offset ))
+    then
+        from=(-c "+$(( offset + 1 ))")
+    fi
+    exec {tail_fd}< <(exec tail "${from[@]}" -F "$log" 2>/dev/null)
     ntmux3__tail_pid=$!
 
     local started='' started_pid='' partial='' line instruction verdict timeout rc result=''
@@ -408,7 +413,7 @@ function ntmux3__wait_for_terminal() {
         then
             aictl_error \
                 --code "$NTMUX3_CODE_TERMINAL_TIMEOUT" \
-                --message "ntmux3 in the terminal window did not report a session or a failure in time. It may still be running; check the window." \
+                --message "${subject} did not report a session or a failure in time. It may still be running; check the window." \
                 --doc "ai/HOME/.agents/skills/worktree/SKILL.md"
             result=1
             break
@@ -418,7 +423,7 @@ function ntmux3__wait_for_terminal() {
         then
             aictl_error \
                 --code "$NTMUX3_CODE_TERMINAL_NOT_STARTED" \
-                --message "ntmux3 never reported starting in the terminal window. The window may not have opened a bash shell with ntmux3 loaded; check it." \
+                --message "${subject} never reported starting. The window may not have opened a bash shell with ntmux3 loaded; check it." \
                 --doc "ai/HOME/.agents/skills/worktree/SKILL.md"
             result=1
             break
@@ -472,14 +477,14 @@ function ntmux3__wait_for_terminal() {
             then
                 aictl_error \
                     --code "$NTMUX3_CODE_TERMINAL_CLOSED" \
-                    --message "ntmux3 in the terminal window (process ${started_pid}) exited before reporting a session or a failure." \
+                    --message "${subject} (process ${started_pid}) exited before reporting a session or a failure." \
                     --doc "ai/HOME/.agents/skills/worktree/SKILL.md"
                 result=1
             fi
         else
             aictl_error \
                 --code "$NTMUX3_CODE_TERMINAL_LOG_LOST" \
-                --message "Lost the instruction log '${log}' before ntmux3 in the terminal window reported a session or a failure." \
+                --message "Lost the instruction log '${log}' before ${subject} reported a session or a failure." \
                 --doc "ai/HOME/.agents/skills/worktree/SKILL.md"
             result=1
         fi
