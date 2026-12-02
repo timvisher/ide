@@ -319,12 +319,21 @@ alias nt=ntmux
 function ntmux3__usage() {
     echo 'Usage: ntmux3 [-d | -T] [GitHub PR URL | org/repo[/branch] | path] [file]' >&2
     echo '       ntmux3 [-d | -T] org/repo/branch branch-ish' >&2
+    echo '       ntmux3 [-d | -T] -W host target...' >&2
+    echo '       ntmux3 [-d | -T] -W host --session session' >&2
     echo '       ntmux3 get-editor-pid [session | path]' >&2
     echo '  -d creates the session detached.  -T runs ntmux3 in a new terminal window; under an agent it' >&2
     echo '  waits for the session and reports it like -d.' >&2
     echo '  org may be an org alias.  An existing file as arg 2 opens in the editor.' >&2
     echo '  The second form stacks a new worktree for org/repo/branch on branch-ish; the target must be a' >&2
     echo '  new branch.  branch-ish may be relative: a bare branch name is resolved against org/repo.' >&2
+    echo '  -W host puts the worktree and session on host: ntmux3 there resolves the target and owns the' >&2
+    echo '  session, and a local proxy session '"'"'host|session'"'"' shows it over mosh (prefix C-M-]).  The' >&2
+    echo '  proxy starts as '"'"'host|pending/<execution>'"'"' and is renamed when host reports the session.' >&2
+    echo '  --session attaches to an existing session on host by name.  -W naming this host is a' >&2
+    echo '  local run.  The host pieces come from timvisher_ntmux3_remote, which an overlay provides.' >&2
+    echo '  On a host that is itself a remote (a workspace), -T creates the session as -d would and asks' >&2
+    echo '  the laptop, through the provider, to open a window on it.' >&2
     echo '  get-editor-pid prints the pid of the Emacs in a session'"'"'s editor window; the session is a' >&2
     echo '  name, or a path whose session ntmux3 would use, and defaults to the current worktree'"'"'s.' >&2
     echo '  TIMVISHER_AGENT_SHELL_AGENT=claude|codex starts that agent-shell in a new session'"'"'s editor' >&2
@@ -378,7 +387,7 @@ function ntmux3__terminal_number() {
 }
 
 function ntmux3__wait_for_terminal() {
-    local log=$1 execution=$2 agent=$3
+    local log=$1 execution=$2 agent=$3 offset=${4:-0} subject=${5:-'ntmux3 in the terminal window'}
     local poll deadline startup_deadline agent_deadline
     poll=$(ntmux3__terminal_number "${TIMVISHER_NTMUX3_TERMINAL_POLL:-}" 5)
     deadline=$(ntmux3__terminal_number "${TIMVISHER_NTMUX3_TERMINAL_DEADLINE:-}" 3600)
@@ -388,7 +397,12 @@ function ntmux3__wait_for_terminal() {
     (( startup_deadline += SECONDS ))
 
     local tail_fd
-    exec {tail_fd}< <(exec tail -n +1 -F "$log" 2>/dev/null)
+    local -a from=(-n +1)
+    if (( 0 < offset ))
+    then
+        from=(-c "+$(( offset + 1 ))")
+    fi
+    exec {tail_fd}< <(exec tail "${from[@]}" -F "$log" 2>/dev/null)
     ntmux3__tail_pid=$!
 
     local started='' started_pid='' partial='' line instruction verdict timeout rc result=''
@@ -408,7 +422,7 @@ function ntmux3__wait_for_terminal() {
         then
             aictl_error \
                 --code "$NTMUX3_CODE_TERMINAL_TIMEOUT" \
-                --message "ntmux3 in the terminal window did not report a session or a failure in time. It may still be running; check the window." \
+                --message "${subject} did not report a session or a failure in time. It may still be running; check the window." \
                 --doc "ai/HOME/.agents/skills/worktree/SKILL.md"
             result=1
             break
@@ -418,7 +432,7 @@ function ntmux3__wait_for_terminal() {
         then
             aictl_error \
                 --code "$NTMUX3_CODE_TERMINAL_NOT_STARTED" \
-                --message "ntmux3 never reported starting in the terminal window. The window may not have opened a bash shell with ntmux3 loaded; check it." \
+                --message "${subject} never reported starting. The window may not have opened a bash shell with ntmux3 loaded; check it." \
                 --doc "ai/HOME/.agents/skills/worktree/SKILL.md"
             result=1
             break
@@ -472,14 +486,14 @@ function ntmux3__wait_for_terminal() {
             then
                 aictl_error \
                     --code "$NTMUX3_CODE_TERMINAL_CLOSED" \
-                    --message "ntmux3 in the terminal window (process ${started_pid}) exited before reporting a session or a failure." \
+                    --message "${subject} (process ${started_pid}) exited before reporting a session or a failure." \
                     --doc "ai/HOME/.agents/skills/worktree/SKILL.md"
                 result=1
             fi
         else
             aictl_error \
                 --code "$NTMUX3_CODE_TERMINAL_LOG_LOST" \
-                --message "Lost the instruction log '${log}' before ntmux3 in the terminal window reported a session or a failure." \
+                --message "Lost the instruction log '${log}' before ${subject} reported a session or a failure." \
                 --doc "ai/HOME/.agents/skills/worktree/SKILL.md"
             result=1
         fi
@@ -1177,6 +1191,188 @@ function ntmux3__reporting() {
     return "$status"
 }
 
+# A proxy session never computes the remote session's name: only the
+# host that owns the session resolves the target (trunk caches, gh
+# accounts and branch-prefix config differ between hosts), so the proxy
+# starts under a temporary name and timvisher_ntmux3_proxy renames it
+# when the owner reports ntmux3_session_ready.
+function ntmux3__remote() {
+    local mode=$1 host=$2 session=$3
+    shift 3
+
+    if [[ ! $host =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
+    then
+        ntmux3__fail "ntmux3 -W: '${host}' is not a host name."
+        return 1
+    fi
+
+    if [[ -n $session && $session == *[!A-Za-z0-9._/@+-]* ]]
+    then
+        ntmux3__fail "ntmux3 -W --session: '${session}' is not a session name."
+        return 1
+    fi
+
+    if { [[ -n $session ]] && (( 0 < $# )); } || { [[ -z $session ]] && (( 0 == $# )); }
+    then
+        ntmux3__fail 'ntmux3 -W takes a target, or --session with no target.'
+        return 1
+    fi
+
+    local id='' name
+    if [[ -n $session ]]
+    then
+        name="${host}|${session}"
+        id=$(ntmux3__remote_find "$name") || id=''
+    fi
+
+    local execution='' log='' offset=0
+    if [[ -z $id ]]
+    then
+        execution=$(ntmux3__execution) || return 1
+        log="$(ntmux3__executions_dir ntmux3)/${execution}/log"
+        if ! : >> "$log"
+        then
+            ntmux3__fail "Unable to create the instruction log '${log}' for ntmux3 -W"
+            return 1
+        fi
+        offset=$(wc -c < "$log") || offset=0
+        offset=${offset//[[:space:]]/}
+
+        local runner
+        runner=$(command -v timvisher_ntmux3_proxy) || {
+            ntmux3__fail 'ntmux3 -W needs timvisher_ntmux3_proxy on PATH.'
+            return 1
+        }
+        local -a runner_command=("$runner" --host "$host" --execution "$execution" --log "$log")
+        if [[ -n $session ]]
+        then
+            runner_command+=(--session "$session")
+        else
+            runner_command+=(-- "$@")
+        fi
+
+        name="${host}|pending/${execution}"
+        id=$(tmux new-session -d -P -F '#{session_id}' -s "$name" "$(printf '%q ' "${runner_command[@]}")") || {
+            ntmux3__fail "Unable to create the tmux session '${name}'."
+            return 1
+        }
+
+        local -a options=(
+            prefix C-M-]
+            @ntmux3_host "$host"
+            @ntmux3_name "${session:-pending}"
+            @ntmux3_execution "$execution"
+            status on
+            status-style 'fg=colour88,bg=default'
+            status-left '#{@ntmux3_host}:#{@ntmux3_name}'
+            status-left-length 200
+            status-right ''
+            window-status-format ''
+            window-status-current-format ''
+        )
+        local i
+        for (( i = 0; i < ${#options[@]}; i += 2 ))
+        do
+            if ! tmux set-option -t "$id" "${options[i]}" "${options[i + 1]}" > /dev/null
+            then
+                ntmux3__fail "Unable to set '${options[i]}' on the tmux session '${name}'."
+                return 1
+            fi
+        done
+    fi
+
+    case $mode in
+        detached)
+            if [[ -z $log ]]
+            then
+                printf '%s\n' "$name"
+                return 0
+            fi
+            if ! ntmux3__wait_for_terminal "$log" "$execution" '' "$offset" "ntmux3 -W ${host}"
+            then
+                tmux kill-session -t "$id" 2>/dev/null
+                return 1
+            fi
+            ;;
+        *)
+            if [[ -n ${TMUX:-} ]]
+            then
+                tmux switch-client -t "$id"
+            else
+                tmux attach-session -t "$id"
+            fi
+            ;;
+    esac
+}
+
+# By exact name, then addressed by id: a name target also prefix-matches
+# other sessions.
+function ntmux3__remote_find() {
+    local want=$1 id name
+    while IFS=' ' read -r id name
+    do
+        if [[ $name == "$want" ]]
+        then
+            printf '%s\n' "$id"
+            return 0
+        fi
+    done < <(tmux list-sessions -F '#{session_id} #{session_name}' 2>/dev/null)
+    return 1
+}
+
+function ntmux3__remote_host() {
+    local host=$1 self
+    if ! command -v timvisher_ntmux3_remote > /dev/null
+    then
+        ntmux3__fail 'ntmux3 -W needs a remote provider: timvisher_ntmux3_remote is not on PATH.'
+        return 1
+    fi
+    self=$(timvisher_ntmux3_remote self 2>/dev/null) || self=''
+    if [[ $host != "$self" ]]
+    then
+        printf '%s\n' "$host"
+    fi
+}
+
+function ntmux3__self() {
+    command -v timvisher_ntmux3_remote > /dev/null || return 1
+    timvisher_ntmux3_remote self 2>/dev/null
+}
+
+# A host that is itself a remote (a workspace) has no window to open, so
+# -T creates the session here as -d would, and the provider asks the
+# laptop to show it, by identity: host, session and execution id. The
+# laptop never resolves the target.
+function ntmux3__terminal_elsewhere() {
+    local self=$1 remote=$2 session=$3
+    shift 3
+
+    local execution
+    execution=$(ntmux3__execution) || return 1
+    local -x TIMVISHER_NTMUX3_EXECUTION=$execution
+
+    local name host shown
+    if [[ -n $remote ]]
+    then
+        local -a args=(-d -W "$remote")
+        [[ -z $session ]] || args+=(--session "$session")
+        name=$(ntmux3 "${args[@]}" "$@") || return 1
+        host=$remote
+        shown=${name#*|}
+    else
+        name=$(ntmux3 -d "$@") || return 1
+        host=$self
+        shown=$name
+    fi
+
+    if ! timvisher_ntmux3_remote window "$host" "$shown" "$execution" >&2
+    then
+        ntmux3__fail "tmux session '${name}' is ready here, but the laptop could not open a window on it; attach with ntmux3 -W ${host} --session ${shown} from the laptop."
+        return 1
+    fi
+    printf '%s\n' "$name"
+}
+
 function ntmux3() {
     if [[ ${1-} == get-editor-pid ]]
     then
@@ -1185,22 +1381,98 @@ function ntmux3() {
         return
     fi
 
-    if [[ ${1-} == -T ]]
+    local mode='' remote='' session='' remote_given=''
+    while (( 0 < $# ))
+    do
+        case $1 in
+            -d|-T)
+                if [[ -n $mode && $mode != "$1" ]]
+                then
+                    ntmux3__fail "ntmux3 ${mode} cannot be combined with ${1}: the terminal window has to attach to report that its session is ready."
+                    return
+                fi
+                mode=$1
+                shift
+                ;;
+            -W)
+                if [[ -z ${2-} ]]
+                then
+                    ntmux3__usage
+                    return
+                fi
+                remote=$2
+                remote_given=true
+                shift 2
+                ;;
+            --session)
+                if [[ -z ${2-} ]]
+                then
+                    ntmux3__usage
+                    return
+                fi
+                session=$2
+                shift 2
+                ;;
+            *)
+                break
+                ;;
+        esac
+    done
+
+    if [[ -n $session && -z $remote_given ]]
     then
-        shift
-        if [[ ${1-} == -d ]]
+        ntmux3__fail 'ntmux3 --session needs -W <host>.'
+        return
+    fi
+
+    if [[ -n $remote_given ]]
+    then
+        remote=$(ntmux3__remote_host "$remote") || return 1
+    fi
+
+    local self
+    if [[ $mode == -T ]] && self=$(ntmux3__self) && [[ -n $self ]]
+    then
+        ntmux3__terminal_elsewhere "$self" "$remote" "$session" "$@"
+        return
+    fi
+
+    if [[ $mode == -T ]]
+    then
+        if [[ -n $remote ]]
         then
-            ntmux3__fail 'ntmux3 -T cannot be combined with -d: the terminal window has to attach to report that its session is ready.'
-            return
+            if [[ -n $session ]]
+            then
+                set -- --session "$session" "$@"
+            fi
+            set -- -W "$remote" "$@"
         fi
         ntmux3__terminal "$@"
         return
     fi
 
-    if [[ ${1-} == -d && ${2-} == -T ]]
+    if [[ -n $remote ]]
     then
-        ntmux3__fail 'ntmux3 -d cannot be combined with -T: the terminal window has to attach to report that its session is ready.'
+        if [[ -n ${TIMVISHER_NTMUX3_EXECUTION:-} && -z ${TIMVISHER_AICTL_LOG:-} ]]
+        then
+            local execution
+            execution=$(ntmux3__execution) || return 1
+            local -x TIMVISHER_AICTL_LOG
+            TIMVISHER_AICTL_LOG="$(ntmux3__executions_dir ntmux3)/${execution}/log"
+        fi
+        ntmux3__remote "${mode:+detached}" "$remote" "$session" "$@"
         return
+    fi
+
+    if [[ -n $session ]]
+    then
+        ntmux3__fail 'ntmux3 -W --session names a session on another host, but -W names this host.'
+        return
+    fi
+
+    if [[ $mode == -d ]]
+    then
+        set -- -d "$@"
     fi
 
     if [[ -n ${TIMVISHER_NTMUX3_EXECUTION:-} && -z ${TIMVISHER_AICTL_LOG:-} ]]

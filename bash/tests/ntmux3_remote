@@ -1,0 +1,292 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC1091,SC2016 # NTMUX3_TEST_OVERRIDES is evaluated later
+source "$(dirname "$0")/lib/timvisher_tests.bash" || exit 1
+source "$(dirname "$0")/lib/mock_commands.bash" || exit 1
+
+# Tests for ntmux3 -W (bash/functions/tmux.bash)
+
+failures=0
+tests=0
+
+fail() {
+  echo "FAIL: $1" >&2
+  (( failures += 1 ))
+}
+
+pass() {
+  echo "PASS: $1"
+}
+
+run_test() {
+  (( tests += 1 ))
+}
+
+funcs_dir="$(cd "$(dirname "$0")/../functions" && pwd)" || exit 1
+
+# Private tmux: its own socket dir, never the default server. Under /tmp
+# rather than TMPDIR, whose paths are too long for a macOS socket.
+t_dir=
+TMUX_TMPDIR=
+cleanup() {
+  tmux kill-server 2> /dev/null
+  [[ -z $TMUX_TMPDIR ]] || rm -rf -- "$TMUX_TMPDIR"
+  [[ -z $t_dir ]] || rm -rf -- "$t_dir"
+}
+trap cleanup EXIT
+unset TMUX
+if ! TMUX_TMPDIR=$(mktemp -d /tmp/x.ntmux3_remote.XXXXXX) || ! t_dir=$(mktemp -d)
+then
+  echo 'BAIL: mktemp failed' >&2
+  exit 1
+fi
+export TMUX_TMPDIR
+state_home=${XDG_STATE_HOME:-${HOME}/.local/state}
+
+mock_init || exit 1
+mock_command timvisher_ntmux3_remote || exit 1
+mock_respond timvisher_ntmux3_remote --stdout laptop-not-a-workspace --exit 1 -- self
+
+runner="${TIMVISHER_MOCK_DIR}/bin/timvisher_ntmux3_proxy"
+cat > "$runner" <<'RUNNER'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${NTMUX3_TEST_DIR}/runner.args"
+while (( 0 < $# ))
+do
+  case $1 in
+    --host) host=$2; shift 2 ;;
+    --execution) shift 2 ;;
+    --log) log=$2; shift 2 ;;
+    --session) shift 2 ;;
+    --) shift; break ;;
+    *) shift ;;
+  esac
+done
+sid=$(tmux display-message -p -t "$TMUX_PANE" '#{session_id}')
+printf '{"type":"instruction","level":"info","code":"ntmux3_started","message":"started","data":{"pid":%s}}\n' "$$" >> "$log"
+case ${NTMUX3_TEST_RUNNER-} in
+  ready)
+    tmux rename-session -t "$sid" "${host}|fake/session"
+    printf '{"type":"instruction","level":"info","code":"ntmux3_worktree_ready","message":"worktree ready"}\n' >> "$log"
+    printf '{"type":"instruction","level":"info","code":"ntmux3_session_ready","message":"ready","data":{"session":"%s|fake/session","path":""}}\n' "$host" >> "$log"
+    ;;
+  fail)
+    printf '{"type":"instruction","level":"error","code":"ntmux3_failed","message":"the owner failed"}\n' >> "$log"
+    ;;
+esac
+exec sleep 60
+RUNNER
+chmod +x "$runner" || exit 1
+
+if ! tmux -f /dev/null new-session -d -s keepalive 'sleep 600'
+then
+  echo 'BAIL: unable to start a private tmux server' >&2
+  exit 1
+fi
+tmux set-environment -g NTMUX3_TEST_DIR "$t_dir"
+
+preamble="
+  source '${funcs_dir}/logging.bash'
+  source '${funcs_dir}/aictl.bash'
+  source '${funcs_dir}/tmux.bash'
+"
+
+nt() {
+  bash -c "${preamble} ${NTMUX3_TEST_OVERRIDES-} ntmux3 \"\$@\"" _ "$@"
+}
+
+sessions() {
+  tmux list-sessions -F '#{session_name}' 2> /dev/null
+}
+
+run_test
+tmux set-environment -g NTMUX3_TEST_RUNNER ready
+out=$(TIMVISHER_AGENT=1 nt -W pool-x -d org/repo/branch 2> "${t_dir}/err") && rc=0 || rc=$?
+id=$(tmux list-sessions -F '#{session_id} #{session_name}' | awk '$2 == "pool-x|fake/session" {print $1}')
+if (( rc == 0 )) && [[ $out == 'pool-x|fake/session' && -n $id ]]
+then
+  pass "-W -d prints the proxy's name once the runner reports the owner's session"
+else
+  fail "-W -d: rc=${rc} out='${out}' sessions='$(sessions | tr '\n' ' ')' err='$(cat "${t_dir}/err")'"
+fi
+
+run_test
+args=$(tail -n 1 "${t_dir}/runner.args")
+execution=$(tmux show-options -t "$id" -v @ntmux3_execution 2> /dev/null)
+if [[ -n $execution && $args == "--host pool-x --execution ${execution} --log ${state_home}/timvisher/ntmux3/executions/${execution}/log -- org/repo/branch" ]]
+then
+  pass "the runner gets the host, the execution, its log and the target as given"
+else
+  fail "runner args: '${args}' execution='${execution}'"
+fi
+
+run_test
+got=$(
+  for o in prefix @ntmux3_host status status-style status-left
+  do
+    printf '%s=%s;' "$o" "$(tmux show-options -t "$id" -v "$o")"
+  done
+)
+want='prefix=C-M-];@ntmux3_host=pool-x;status=on;status-style=fg=colour88,bg=default;status-left=#{@ntmux3_host}:#{@ntmux3_name};'
+if [[ $got == "$want" ]]
+then
+  pass "the proxy gets prefix C-M-] and the dim status bar"
+else
+  fail "proxy options: got '${got}' want '${want}'"
+fi
+
+run_test
+if grep -q '"code":"ntmux3_worktree_ready"' "${t_dir}/err"
+then
+  pass "-W -d passes the owner's instructions through on stderr"
+else
+  fail "no worktree_ready on stderr: '$(cat "${t_dir}/err")'"
+fi
+
+run_test
+tmux set-environment -g NTMUX3_TEST_RUNNER fail
+out=$(TIMVISHER_AGENT=1 nt -W pool-y -d org/repo/branch 2> "${t_dir}/err") && rc=0 || rc=$?
+if (( rc == 1 )) && [[ -z $out ]] && grep -q 'the owner failed' "${t_dir}/err" && ! sessions | grep -q '^pool-y|'
+then
+  pass "-W -d fails with the owner's failure and kills the proxy"
+else
+  fail "-W -d failure: rc=${rc} out='${out}' sessions='$(sessions | tr '\n' ' ')' err='$(cat "${t_dir}/err")'"
+fi
+
+run_test
+tmux set-environment -g NTMUX3_TEST_RUNNER ready
+shared=2026-12-02T-10-00-00-0500
+mkdir -p "${state_home}/timvisher/ntmux3/executions/${shared}"
+printf '{"type":"instruction","level":"info","code":"ntmux3_session_ready","message":"old","data":{"session":"pool-z|old/session","path":""}}\n' \
+  > "${state_home}/timvisher/ntmux3/executions/${shared}/log"
+out=$(TIMVISHER_AGENT=1 TIMVISHER_NTMUX3_EXECUTION=$shared nt -W pool-z -d org/repo/branch 2> /dev/null) && rc=0 || rc=$?
+if (( rc == 0 )) && [[ $out == 'pool-z|fake/session' ]]
+then
+  pass "a shared execution id's earlier session_ready isn't taken for this run's"
+else
+  fail "shared id: rc=${rc} out='${out}'"
+fi
+
+run_test
+before=$(wc -l < "${t_dir}/runner.args")
+out=$(TIMVISHER_AGENT=1 nt -W pool-x --session fake/session -d 2> /dev/null) && rc=0 || rc=$?
+after=$(wc -l < "${t_dir}/runner.args")
+if (( rc == 0 )) && [[ $out == 'pool-x|fake/session' ]] && (( before == after ))
+then
+  pass "--session reuses an existing proxy by name without starting a runner"
+else
+  fail "--session reuse: rc=${rc} out='${out}' runner starts=$(( after - before ))"
+fi
+
+run_test
+out=$(TIMVISHER_AGENT=1 nt -W pool-s --session some/session -d 2> /dev/null) && rc=0 || rc=$?
+args=$(tail -n 1 "${t_dir}/runner.args")
+if (( rc == 0 )) && [[ $args == *'--session some/session' && $args != *' -- '* ]]
+then
+  pass "--session with no proxy yet starts a runner on that session, with no target"
+else
+  fail "--session new: rc=${rc} out='${out}' args='${args}'"
+fi
+
+run_test
+mock_respond timvisher_ntmux3_remote --stdout pool-self -- self
+out=$(NTMUX3_TEST_OVERRIDES='ntmux3__main() { printf "main:%s\n" "$*"; };' nt -W pool-self -d org/repo/branch 2> /dev/null) && rc=0 || rc=$?
+if (( rc == 0 )) && [[ $out == 'main:-d org/repo/branch' ]]
+then
+  pass "-W naming this host is a plain local run"
+else
+  fail "-W self: rc=${rc} out='${out}'"
+fi
+mock_respond timvisher_ntmux3_remote --stdout laptop-not-a-workspace --exit 1 -- self
+
+run_test
+out=$(NTMUX3_TEST_OVERRIDES='ntmux3__terminal() { printf "terminal:%s\n" "$*"; };' nt -T -W pool-x org/repo/branch 2> /dev/null) && rc=0 || rc=$?
+out2=$(NTMUX3_TEST_OVERRIDES='ntmux3__terminal() { printf "terminal:%s\n" "$*"; };' nt -W pool-x -T --session a/b 2> /dev/null) && rc2=0 || rc2=$?
+if (( rc == 0 && rc2 == 0 )) && [[ $out == 'terminal:-W pool-x org/repo/branch' && $out2 == 'terminal:-W pool-x --session a/b' ]]
+then
+  pass "-T -W types the -W command in the window, in either order"
+else
+  fail "-T -W: '${out}' (${rc}) '${out2}' (${rc2})"
+fi
+
+mock_respond timvisher_ntmux3_remote --stdout pool-a -- self
+mock_respond timvisher_ntmux3_remote --stdout 'pool-a|local/session' -- window pool-a local/session '*'
+mock_respond timvisher_ntmux3_remote -- window pool-w fake/session '*'
+mock_respond timvisher_ntmux3_remote --exit 1 -- window pool-a broken/session '*'
+tmux set-environment -g NTMUX3_TEST_RUNNER ready
+
+run_test
+out=$(NTMUX3_TEST_OVERRIDES='ntmux3__main() { [[ $1 == -d ]] && printf "local/session\n"; };' TIMVISHER_AGENT=1 nt -T org/repo/branch 2> /dev/null) && rc=0 || rc=$?
+call=$(mock_calls timvisher_ntmux3_remote | grep '^timvisher_ntmux3_remote window pool-a local/session ' | tail -n 1)
+id=${call##* }
+if (( rc == 0 )) && [[ $out == local/session && -d ${state_home}/timvisher/ntmux3/executions/${id} ]]
+then
+  pass "-T on a workspace creates the session here and asks for a laptop window by identity"
+else
+  fail "-T on a workspace: rc=${rc} out='${out}' call='${call}'"
+fi
+
+run_test
+out=$(TIMVISHER_AGENT=1 nt -T -W pool-w org/repo/branch 2> /dev/null) && rc=0 || rc=$?
+call=$(mock_calls timvisher_ntmux3_remote | grep '^timvisher_ntmux3_remote window pool-w fake/session ' | tail -n 1)
+id=${call##* }
+proxy_id=$(tmux list-sessions -F '#{session_name} #{@ntmux3_execution}' | awk '$1 == "pool-w|fake/session" {print $2}')
+if (( rc == 0 )) && [[ $out == 'pool-w|fake/session' && -n $id && $id == "$proxy_id" ]]
+then
+  pass "-T -W <other> from a workspace makes the proxy here, then a laptop window on the owner's session, sharing the id"
+else
+  fail "-T -W other: rc=${rc} out='${out}' call='${call}' proxy_id='${proxy_id}'"
+fi
+
+run_test
+err=$(NTMUX3_TEST_OVERRIDES='ntmux3__main() { [[ $1 == -d ]] && printf "broken/session\n"; };' TIMVISHER_AGENT=1 nt -T org/repo/branch 2>&1 > /dev/null) && rc=0 || rc=$?
+if (( rc != 0 )) && [[ $err == *"'broken/session' is ready here, but the laptop could not open a window"* ]]
+then
+  pass "a failed laptop window is an error that says the session is ready and how to reach it"
+else
+  fail "window failure: rc=${rc} err='${err}'"
+fi
+mock_respond timvisher_ntmux3_remote --stdout laptop-not-a-workspace --exit 1 -- self
+
+for case in \
+  'bad host|-W a;b -d org/repo/branch|is not a host name' \
+  'session and target|-W pool-x --session a/b -d org/repo/branch|takes a target, or --session' \
+  'no target|-W pool-x -d|takes a target, or --session' \
+  'session without -W|--session a/b -d|needs -W' \
+  'bad session|-W pool-x --session a;b -d|is not a session name'
+do
+  IFS='|' read -r label argv want <<< "$case"
+  read -ra argv <<< "$argv"
+  run_test
+  err=$(TIMVISHER_AGENT=1 nt "${argv[@]}" 2>&1 > /dev/null) && rc=0 || rc=$?
+  if (( rc != 0 )) && [[ $err == *"$want"* ]]
+  then
+    pass "-W refuses: ${label}"
+  else
+    fail "-W ${label}: rc=${rc} err='${err}'"
+  fi
+done
+
+run_test
+no_provider_path=
+IFS=: read -ra path_dirs <<< "$PATH"
+for d in "${path_dirs[@]}"
+do
+  [[ -x $d/timvisher_ntmux3_remote ]] || no_provider_path+=${no_provider_path:+:}$d
+done
+err=$(PATH=$no_provider_path TIMVISHER_AGENT=1 nt -W pool-x -d org/repo/branch 2>&1 > /dev/null) && rc=0 || rc=$?
+if (( rc != 0 )) && [[ $err == *'timvisher_ntmux3_remote is not on PATH'* ]]
+then
+  pass "-W without a provider is an error naming timvisher_ntmux3_remote"
+else
+  fail "no provider: rc=${rc} err='${err}'"
+fi
+
+mock_finish || (( failures += 1 ))
+
+echo ""
+echo "Results: $((tests - failures))/${tests} passed"
+
+if (( 0 < failures ))
+then
+  exit 1
+fi

@@ -1,0 +1,261 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC1091,SC2016 # wait_for evaluates its argument later
+source "$(dirname "$0")/lib/timvisher_tests.bash" || exit 1
+source "$(dirname "$0")/lib/mock_commands.bash" || exit 1
+
+# Tests for timvisher_ntmux3_proxy
+
+failures=0
+tests=0
+
+fail() {
+  echo "FAIL: $1" >&2
+  (( failures += 1 ))
+}
+
+pass() {
+  echo "PASS: $1"
+}
+
+run_test() {
+  (( tests += 1 ))
+}
+
+tests_dir=$(cd "$(dirname "$0")" && pwd) || exit 1
+runner="$(cd "${tests_dir}/../bin" && pwd)/timvisher_ntmux3_proxy"
+
+# Private tmux: its own socket dir, never the default server. Under /tmp
+# rather than TMPDIR, whose paths are too long for a macOS socket.
+t_dir=
+TMUX_TMPDIR=
+cleanup() {
+  tmux kill-server 2> /dev/null
+  [[ -z $TMUX_TMPDIR ]] || rm -rf -- "$TMUX_TMPDIR"
+  [[ -z $t_dir ]] || rm -rf -- "$t_dir"
+}
+trap cleanup EXIT
+unset TMUX
+if ! TMUX_TMPDIR=$(mktemp -d /tmp/x.ntmux3_proxy.XXXXXX) || ! t_dir=$(mktemp -d)
+then
+  echo 'BAIL: mktemp failed' >&2
+  exit 1
+fi
+export TMUX_TMPDIR
+state_home=${XDG_STATE_HOME:-${HOME}/.local/state}
+remote_home="${t_dir}/remote_home"
+mkdir -p "$remote_home" "${t_dir}/bin" || exit 1
+
+mock_init || exit 1
+mock_command timvisher_ntmux3_remote || exit 1
+mock_respond timvisher_ntmux3_remote \
+  --stdout '{"ssh":"workspace-h","ssh_options":["-o","BatchMode=yes"],"mosh_options":["-p","6001:6010"]}' \
+  -- host h
+
+cat > "${t_dir}/bin/ssh" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> '${t_dir}/ssh.calls'
+while [[ \$1 == -o ]]
+do
+  shift 2
+done
+shift
+source '${tests_dir}/lib/timvisher_tests.bash'
+timvisher_tests_with_home '${remote_home}' bash -c "\$*"
+STUB
+
+cat > "${t_dir}/bin/mosh" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> '${t_dir}/mosh.calls'
+command=\${*: -1}
+id=\${command#export TIMVISHER_NTMUX3_EXECUTION=}
+id=\${id%%;*}
+log='${remote_home}/.local/state/timvisher/ntmux3/executions/'\$id/log
+say() {
+  printf '{"type":"instruction","level":"%s","code":"%s","message":"%s"%s}\n' "\$@" >> "\$log"
+}
+case \$(cat '${t_dir}/scenario') in
+  ready)
+    say info ntmux3_started started ',"data":{"pid":1}'
+    say info ntmux3_worktree_ready 'worktree ready' ''
+    say info ntmux3_session_ready ready ',"data":{"session":"org/repo/main","path":""}'
+    exec sleep 60
+    ;;
+  fail)
+    say info ntmux3_started started ',"data":{"pid":1}'
+    say error ntmux3_failed 'the owner failed' ''
+    sleep 30
+    exit 1
+    ;;
+  early)
+    exit 3
+    ;;
+  *)
+    exec sleep 60
+    ;;
+esac
+STUB
+chmod +x "${t_dir}/bin/ssh" "${t_dir}/bin/mosh" || exit 1
+export PATH="${t_dir}/bin:${PATH}"
+
+if ! tmux -f /dev/null new-session -d -s keepalive 'sleep 600'
+then
+  echo 'BAIL: unable to start a private tmux server' >&2
+  exit 1
+fi
+
+n=0
+start() {
+  local scenario=$1
+  shift
+  printf '%s\n' "$scenario" > "${t_dir}/scenario"
+  (( n += 1 ))
+  execution=2026-12-02T-11-00-$(printf '%02d' "$n")-0500
+  log="${state_home}/timvisher/ntmux3/executions/${execution}/log"
+  mkdir -p "${log%/*}" && : >> "$log"
+  sid=$(tmux new-session -d -P -F '#{session_id}' -s "h|pending/${execution}" \
+    "$(printf '%q ' "${NTMUX3_TEST_ENV[@]}" "$runner" --host h --execution "$execution" --log "$log" "$@")")
+}
+
+wait_for() {
+  local i
+  for (( i = 0; i < 100; i += 1 ))
+  do
+    eval "$1" && return 0
+    sleep 0.2
+  done
+  return 1
+}
+
+state() {
+  cat -- "${log%/*}/proxy.state" 2> /dev/null
+}
+
+name_of() {
+  tmux display-message -p -t "$1" '#{session_name}' 2> /dev/null
+}
+
+NTMUX3_TEST_ENV=(env)
+
+run_test
+start ready -- org/repo/main
+if wait_for '[[ $(state) == ready ]]' && [[ $(name_of "$sid") == 'h|org/repo/main' ]] &&
+     [[ $(tmux show-options -t "$sid" -v @ntmux3_name) == org/repo/main ]]
+then
+  pass "the proxy is renamed to '<host>|<session>' from the owner's session_ready"
+else
+  fail "rename: state='$(state)' name='$(name_of "$sid")' log='$(cat "$log")'"
+fi
+
+run_test
+ready_line=$(grep '"code":"ntmux3_session_ready"' "$log")
+if [[ $ready_line == *'"session":"h|org/repo/main"'* && $ready_line == *'"remote_session":"org/repo/main"'* ]] &&
+     grep -q '"code":"ntmux3_worktree_ready"' "$log" &&
+     (( 1 == $(grep -c '"code":"ntmux3_started"' "$log") )) &&
+     grep -q "\"pid\":$(tmux display-message -p -t "$sid" '#{pane_pid}')" "$log"
+then
+  pass "the log gets the runner's own started and ready, and the owner's other instructions"
+else
+  fail "log: '$(cat "$log")'"
+fi
+
+run_test
+mosh_call=$(tail -n 1 "${t_dir}/mosh.calls")
+if [[ $mosh_call == "-p 6001:6010 workspace-h -- bash -ic export TIMVISHER_NTMUX3_EXECUTION=${execution}; ntmux3 org/repo/main" ]]
+then
+  pass "mosh gets the provider's options and the owner's ntmux3 with the execution id"
+else
+  fail "mosh: '${mosh_call}'"
+fi
+tmux kill-session -t "$sid"
+
+run_test
+remote_log="${remote_home}/.local/state/timvisher/ntmux3/executions/2026-12-02T-11-00-02-0500/log"
+mkdir -p "${remote_log%/*}"
+printf '{"type":"instruction","level":"info","code":"ntmux3_session_ready","message":"old","data":{"session":"old/session","path":""}}\n' > "$remote_log"
+start ready -- org/repo/main
+if wait_for '[[ $(state) == ready ]]' && [[ $(name_of "$sid") == 'h|org/repo/main' ]]
+then
+  pass "an earlier run's session_ready in the owner's log is skipped"
+else
+  fail "offset: state='$(state)' name='$(name_of "$sid")'"
+fi
+tmux kill-session -t "$sid"
+
+run_test
+existing=$(tmux new-session -d -P -F '#{session_id}' -s 'h|org/repo/main' 'sleep 600')
+start ready -- org/repo/main
+if wait_for '! tmux has-session -t "$sid" 2> /dev/null' && [[ $(state) == ready ]] &&
+     tmux has-session -t "$existing" && grep -q '"session":"h|org/repo/main"' "$log" &&
+     grep -q "bash -s -- org/repo/main ${execution}" "${t_dir}/ssh.calls"
+then
+  pass "a rerun hands off to the existing proxy and asks the owner to detach its own client"
+else
+  fail "handoff: state='$(state)' sessions='$(tmux list-sessions -F '#{session_name}' | tr '\n' ' ')'"
+fi
+tmux kill-session -t "$existing"
+
+run_test
+start fail -- org/repo/main
+if wait_for '[[ $(state) == failed ]]' && grep -q 'the owner failed' "$log" &&
+     [[ $(tmux show-options -t "$sid" -v @ntmux3_name) == failed ]]
+then
+  pass "the owner's failure is passed through and marks the proxy failed"
+else
+  fail "owner failure: state='$(state)' log='$(cat "$log")'"
+fi
+tmux kill-session -t "$sid"
+
+run_test
+start early -- org/repo/main
+if wait_for '[[ $(state) == failed ]]' && grep -q 'exited with status 3 before' "$log" &&
+     tmux has-session -t "$sid"
+then
+  pass "mosh exiting first fails the proxy, and the pane holds so the reason can be read"
+else
+  fail "early exit: state='$(state)' log='$(cat "$log")'"
+fi
+tmux kill-session -t "$sid"
+
+run_test
+NTMUX3_TEST_ENV=(env TIMVISHER_NTMUX3_REMOTE_STARTUP_DEADLINE=1)
+start silent -- org/repo/main
+if wait_for '[[ $(state) == failed ]]' && grep -q 'never reported starting' "$log"
+then
+  pass "an owner that never starts fails at the startup deadline"
+else
+  fail "startup deadline: state='$(state)' log='$(cat "$log")'"
+fi
+tmux kill-session -t "$sid"
+NTMUX3_TEST_ENV=(env)
+
+run_test
+start attach --session a/b
+if wait_for '[[ $(state) == ready ]]' && [[ $(name_of "$sid") == 'h|a/b' ]] &&
+     wait_for '[[ $(tail -n 1 "${t_dir}/mosh.calls") == "-p 6001:6010 workspace-h -- bash -ic exec tmux attach-session -t =a/b" ]]'
+then
+  pass "--session names the proxy at once and attaches by name, resolving nothing"
+else
+  fail "--session: state='$(state)' name='$(name_of "$sid")' mosh='$(tail -n 1 "${t_dir}/mosh.calls")'"
+fi
+tmux kill-session -t "$sid"
+
+run_test
+out=$("$runner" --help 2> /dev/null) && rc=0 || rc=$?
+err=$("$runner" 2>&1 > /dev/null) && rc2=0 || rc2=$?
+out2=$("$runner" 2> /dev/null)
+if (( rc == 0 && rc2 != 0 )) && [[ $out == Usage:* && $err == Usage:* && -z $out2 ]]
+then
+  pass "--help goes to stdout; a usage error to stderr only"
+else
+  fail "usage: rc=${rc} rc2=${rc2} out='${out:0:40}' err='${err:0:40}' out2='${out2:0:40}'"
+fi
+
+mock_finish || (( failures += 1 ))
+
+echo ""
+echo "Results: $((tests - failures))/${tests} passed"
+
+if (( 0 < failures ))
+then
+  exit 1
+fi
