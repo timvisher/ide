@@ -159,6 +159,10 @@ source ~/.bashrc && session_name=$(ntmux3 -W <host> -d org/repo/branch)
 - A rerun that resolves to a session that already has a proxy hands off
   to that one.
 - `-W` naming the host you're on is a plain local run.
+- On a workspace there's no window to open, so `-T` (with or without
+  `-W <other>`) creates the session as `-d` would, prints its name, and
+  asks the laptop through the provider (`timvisher_ntmux3_remote window
+  <host> <session> <execution>`) to open a window on it by identity.
 
 The host pieces (ssh destination and options, mosh options, which host
 this is) come from `timvisher_ntmux3_remote`, which an overlay provides;

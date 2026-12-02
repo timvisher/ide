@@ -332,6 +332,8 @@ function ntmux3__usage() {
     echo '  proxy starts as '"'"'host|pending/<execution>'"'"' and is renamed when host reports the session.' >&2
     echo '  --session attaches to an existing session on host by name.  -W naming this host is a' >&2
     echo '  local run.  The host pieces come from timvisher_ntmux3_remote, which an overlay provides.' >&2
+    echo '  On a host that is itself a remote (a workspace), -T creates the session as -d would and asks' >&2
+    echo '  the laptop, through the provider, to open a window on it.' >&2
     echo '  get-editor-pid prints the pid of the Emacs in a session'"'"'s editor window; the session is a' >&2
     echo '  name, or a path whose session ntmux3 would use, and defaults to the current worktree'"'"'s.' >&2
     echo '  TIMVISHER_AGENT_SHELL_AGENT=claude|codex starts that agent-shell in a new session'"'"'s editor' >&2
@@ -1332,6 +1334,45 @@ function ntmux3__remote_host() {
     fi
 }
 
+function ntmux3__self() {
+    command -v timvisher_ntmux3_remote > /dev/null || return 1
+    timvisher_ntmux3_remote self 2>/dev/null
+}
+
+# A host that is itself a remote (a workspace) has no window to open, so
+# -T creates the session here as -d would, and the provider asks the
+# laptop to show it, by identity: host, session and execution id. The
+# laptop never resolves the target.
+function ntmux3__terminal_elsewhere() {
+    local self=$1 remote=$2 session=$3
+    shift 3
+
+    local execution
+    execution=$(ntmux3__execution) || return 1
+    local -x TIMVISHER_NTMUX3_EXECUTION=$execution
+
+    local name host shown
+    if [[ -n $remote ]]
+    then
+        local -a args=(-d -W "$remote")
+        [[ -z $session ]] || args+=(--session "$session")
+        name=$(ntmux3 "${args[@]}" "$@") || return 1
+        host=$remote
+        shown=${name#*|}
+    else
+        name=$(ntmux3 -d "$@") || return 1
+        host=$self
+        shown=$name
+    fi
+
+    if ! timvisher_ntmux3_remote window "$host" "$shown" "$execution"
+    then
+        ntmux3__fail "tmux session '${name}' is ready here, but the laptop could not open a window on it; attach with ntmux3 -W ${host} --session ${shown} from the laptop."
+        return 1
+    fi
+    printf '%s\n' "$name"
+}
+
 function ntmux3() {
     if [[ ${1-} == get-editor-pid ]]
     then
@@ -1387,6 +1428,13 @@ function ntmux3() {
     if [[ -n $remote_given ]]
     then
         remote=$(ntmux3__remote_host "$remote") || return 1
+    fi
+
+    local self
+    if [[ $mode == -T ]] && self=$(ntmux3__self) && [[ -n $self ]]
+    then
+        ntmux3__terminal_elsewhere "$self" "$remote" "$session" "$@"
+        return
     fi
 
     if [[ $mode == -T ]]

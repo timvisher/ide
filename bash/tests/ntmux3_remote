@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC1091
+# shellcheck disable=SC1091,SC2016 # NTMUX3_TEST_OVERRIDES is evaluated later
 source "$(dirname "$0")/lib/timvisher_tests.bash" || exit 1
 source "$(dirname "$0")/lib/mock_commands.bash" || exit 1
 
@@ -207,6 +207,45 @@ then
 else
   fail "-T -W: '${out}' (${rc}) '${out2}' (${rc2})"
 fi
+
+mock_respond timvisher_ntmux3_remote --stdout pool-a -- self
+mock_respond timvisher_ntmux3_remote -- window pool-a local/session '*'
+mock_respond timvisher_ntmux3_remote -- window pool-w fake/session '*'
+mock_respond timvisher_ntmux3_remote --exit 1 -- window pool-a broken/session '*'
+tmux set-environment -g NTMUX3_TEST_RUNNER ready
+
+run_test
+out=$(NTMUX3_TEST_OVERRIDES='ntmux3__main() { [[ $1 == -d ]] && printf "local/session\n"; };' TIMVISHER_AGENT=1 nt -T org/repo/branch 2> /dev/null) && rc=0 || rc=$?
+call=$(mock_calls timvisher_ntmux3_remote | grep '^timvisher_ntmux3_remote window pool-a local/session ' | tail -n 1)
+id=${call##* }
+if (( rc == 0 )) && [[ $out == local/session && -d ${state_home}/timvisher/ntmux3/executions/${id} ]]
+then
+  pass "-T on a workspace creates the session here and asks for a laptop window by identity"
+else
+  fail "-T on a workspace: rc=${rc} out='${out}' call='${call}'"
+fi
+
+run_test
+out=$(TIMVISHER_AGENT=1 nt -T -W pool-w org/repo/branch 2> /dev/null) && rc=0 || rc=$?
+call=$(mock_calls timvisher_ntmux3_remote | grep '^timvisher_ntmux3_remote window pool-w fake/session ' | tail -n 1)
+id=${call##* }
+proxy_id=$(tmux list-sessions -F '#{session_name} #{@ntmux3_execution}' | awk '$1 == "pool-w|fake/session" {print $2}')
+if (( rc == 0 )) && [[ $out == 'pool-w|fake/session' && -n $id && $id == "$proxy_id" ]]
+then
+  pass "-T -W <other> from a workspace makes the proxy here, then a laptop window on the owner's session, sharing the id"
+else
+  fail "-T -W other: rc=${rc} out='${out}' call='${call}' proxy_id='${proxy_id}'"
+fi
+
+run_test
+err=$(NTMUX3_TEST_OVERRIDES='ntmux3__main() { [[ $1 == -d ]] && printf "broken/session\n"; };' TIMVISHER_AGENT=1 nt -T org/repo/branch 2>&1 > /dev/null) && rc=0 || rc=$?
+if (( rc != 0 )) && [[ $err == *"'broken/session' is ready here, but the laptop could not open a window"* ]]
+then
+  pass "a failed laptop window is an error that says the session is ready and how to reach it"
+else
+  fail "window failure: rc=${rc} err='${err}'"
+fi
+mock_respond timvisher_ntmux3_remote --stdout laptop-not-a-workspace --exit 1 -- self
 
 for case in \
   'bad host|-W a;b -d org/repo/branch|is not a host name' \
