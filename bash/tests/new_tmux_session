@@ -120,7 +120,7 @@ start_session() (
   local -a ntmux3__editor_env=(
     TIMVISHER_AGENT_SHELL_AGENT=claude
     "TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE=${t_dir}/it's a \"prompt\".md"
-    TIMVISHER_NTMUX3_EXECUTION=2026-12-02T-09-07-04-0500
+    TIMVISHER_NTMUX3_EXECUTION=2026-12-02T09-07-04-0500
   )
   new_tmux_session agent_emacs "$agent_session_dir" '' true
 )
@@ -197,7 +197,7 @@ done
 run_test
 want_editor_env="TIMVISHER_AGENT_SHELL_AGENT=claude
 TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE=${t_dir}/it's a \"prompt\".md
-TIMVISHER_NTMUX3_EXECUTION=2026-12-02T-09-07-04-0500"
+TIMVISHER_NTMUX3_EXECUTION=2026-12-02T09-07-04-0500"
 got_editor_env=$(grep -E '^(TIMVISHER_AGENT_SHELL|TIMVISHER_NTMUX3)' "$agent_pane_env" 2>/dev/null | sort)
 if [[ $got_editor_env == "$want_editor_env" ]]
 then

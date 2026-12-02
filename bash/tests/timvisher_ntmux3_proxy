@@ -109,7 +109,7 @@ start() {
   shift
   printf '%s\n' "$scenario" > "${t_dir}/scenario"
   (( n += 1 ))
-  execution=2026-12-02T-11-00-$(printf '%02d' "$n")-0500
+  execution=2026-12-02T11-00-$(printf '%02d' "$n")-0500
   log="${state_home}/timvisher/ntmux3/executions/${execution}/log"
   mkdir -p "${log%/*}" && : >> "$log"
   sid=$(tmux new-session -d -P -F '#{session_id}' -s "h|pending/${execution}" \
@@ -169,7 +169,7 @@ fi
 tmux kill-session -t "$sid"
 
 run_test
-remote_log="${remote_home}/.local/state/timvisher/ntmux3/executions/2026-12-02T-11-00-02-0500/log"
+remote_log="${remote_home}/.local/state/timvisher/ntmux3/executions/2026-12-02T11-00-02-0500/log"
 mkdir -p "${remote_log%/*}"
 printf '{"type":"instruction","level":"info","code":"ntmux3_session_ready","message":"old","data":{"session":"old/session","path":""}}\n' > "$remote_log"
 start ready -- org/repo/main

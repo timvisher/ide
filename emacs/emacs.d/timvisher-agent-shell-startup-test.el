@@ -71,7 +71,7 @@ until set) and `state-home' (a temporary XDG_STATE_HOME)."
          (process-environment
           (append '("TIMVISHER_AGENT_SHELL_AGENT=codex"
                     "TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE=/tmp/x.prompt"
-                    "TIMVISHER_NTMUX3_EXECUTION=2026-12-02T-09-07-04-0500")
+                    "TIMVISHER_NTMUX3_EXECUTION=2026-12-02T09-07-04-0500")
                   process-environment))
          (output
           (with-temp-buffer
@@ -94,7 +94,7 @@ until set) and `state-home' (a temporary XDG_STATE_HOME)."
             (goto-char (point-max))
             (forward-line 0)
             (buffer-substring (point) (point-max)))))
-    (should (equal ["codex" "/tmp/x.prompt" "2026-12-02T-09-07-04-0500" :null "clean"]
+    (should (equal ["codex" "/tmp/x.prompt" "2026-12-02T09-07-04-0500" :null "clean"]
                    (json-parse-string output)))))
 
 (ert-deftest test-timvisher-agent-shell-startup-empty-variables-are-unset ()

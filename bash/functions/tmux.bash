@@ -956,7 +956,7 @@ function ntmux3__execution_mint() {
     local id _
     for _ in {1..5}
     do
-        id=$(timvisher_date now +%FT-%H-%M-%S%z)
+        id=$(timvisher_date now +%Y-%m-%dT%H-%M-%S%z)
         if mkdir -m 700 -- "${ntmux3_dir}/${id}" 2>/dev/null
         then
             if mkdir -m 700 -- "${agent_dir}/${id}" 2>/dev/null

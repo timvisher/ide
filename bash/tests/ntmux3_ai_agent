@@ -72,7 +72,7 @@ editor_env() {
 }
 
 started_record='{"emacs_pid": 4242, "state": "started", "agent": "codex", "buffer": "Codex Agent @ br", "session_id": "sess-9"}'
-id_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T-[0-9]{2}-[0-9]{2}-[0-9]{2}[+-][0-9]{4}$'
+id_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}[+-][0-9]{4}$'
 
 long_prompt=
 for i in {1..80}
@@ -139,7 +139,7 @@ rc=$?
 check 'attached: attaches with ntmux, hands the editor Emacs the agent, waits for nothing' \
       eval '(( rc == 0 )) && [[ $(cat "$tmpdir/ntmux-calls") == "org/repo/br ." ]] && [[ $(editor_env TIMVISHER_AGENT_SHELL_AGENT) == claude ]] && [[ ! -s $tmpdir/stderr ]]'
 
-given=2026-12-02T-09-07-04-0500
+given=2026-12-02T09-07-04-0500
 mkdir -p "$tmpdir/given/timvisher/agent-shell/executions/$given" || exit 1
 cp -- "$tmpdir/tmp/x.prompt" "$tmpdir/given/timvisher/agent-shell/executions/$given/prompt.md" || exit 1
 rm -rf -- "$tmpdir/state" "$tmpdir/editor-env"
@@ -160,10 +160,10 @@ check 'a named execution that is not an id is refused' \
 
 cat > "$tmpdir/bin/timvisher_date" <<'FAKE'
 #!/usr/bin/env bash
-[[ $* == 'now +%FT-%H-%M-%S%z' ]] || exit 2
+[[ $* == 'now +%Y-%m-%dT%H-%M-%S%z' ]] || exit 2
 n=$(( $(cat "$FAKE_DIR/date-calls" 2>/dev/null || echo 0) + 1 ))
 printf '%s' "$n" > "$FAKE_DIR/date-calls"
-printf '2026-12-02T-09-07-0%s-0500\n' "$n"
+printf '2026-12-02T09-07-0%s-0500\n' "$n"
 FAKE
 cat > "$tmpdir/bin/sleep" <<'FAKE'
 #!/usr/bin/env bash
@@ -173,11 +173,11 @@ rm -f -- "$tmpdir/date-calls"
 FAKE_DIR=$tmpdir PATH="$tmpdir/bin:$PATH" XDG_STATE_HOME=$tmpdir/collide \
   bash -c '
     source ~/.functions/logging.bash && source ~/.functions/aictl.bash && source "$1" || exit 99
-    mkdir -p "$XDG_STATE_HOME/timvisher/ntmux3/executions/2026-12-02T-09-07-01-0500" || exit 98
+    mkdir -p "$XDG_STATE_HOME/timvisher/ntmux3/executions/2026-12-02T09-07-01-0500" || exit 98
     ntmux3__execution_mint' _ "$funcs_dir/tmux.bash" > "$tmpdir/stdout" 2> "$tmpdir/stderr"
 rc=$?
 check 'a new execution takes the next second when its id is taken' \
-      eval '(( rc == 0 )) && [[ $(cat "$tmpdir/stdout") == 2026-12-02T-09-07-02-0500 ]] && [[ -d $tmpdir/collide/timvisher/agent-shell/executions/2026-12-02T-09-07-02-0500 ]] && [[ ! -e $tmpdir/collide/timvisher/agent-shell/executions/2026-12-02T-09-07-01-0500 ]]'
+      eval '(( rc == 0 )) && [[ $(cat "$tmpdir/stdout") == 2026-12-02T09-07-02-0500 ]] && [[ -d $tmpdir/collide/timvisher/agent-shell/executions/2026-12-02T09-07-02-0500 ]] && [[ ! -e $tmpdir/collide/timvisher/agent-shell/executions/2026-12-02T09-07-01-0500 ]]'
 rm -f -- "$tmpdir/bin/timvisher_date" "$tmpdir/bin/sleep"
 
 cat > "$tmpdir/bin/osascript" <<'FAKE'
