@@ -320,6 +320,10 @@ suite "$fcore/bash/tests/macos_declared" <<'SUITE'
 # timvisher_tests: macos-only ioreg
 echo 'PASS: declared macOS-only'
 SUITE
+suite "$fcore/bash/tests/macos_mentioned" <<'SUITE'
+echo 'PASS: mentions the declaration below its first command'
+# timvisher_tests: macos-only not a declaration here
+SUITE
 suite "$fcore/bash/bin/tests/wrapper.bash" <<'SUITE'
 echo 'PASS: wrapper'
 SUITE
@@ -475,7 +479,8 @@ check 'a default run skips the integration suites' \
       absent '/bash/tests/integration/' "$results"
 
 printf 'Linux\n' > "$tmpdir/uname"
-run_fixture --suite bash/tests/pass --suite LaunchAgents/tests/agents --suite bash/tests/macos_declared
+run_fixture --suite bash/tests/pass --suite LaunchAgents/tests/agents --suite bash/tests/macos_declared \
+  --suite bash/tests/macos_mentioned
 rc=$?
 check 'off macOS a run with only passing and skipped suites exits 0' test "$rc" = 0
 check 'off macOS a LaunchAgents/tests suite is recorded as skipped' \
@@ -488,6 +493,8 @@ check 'a skipped suite is printed with launchd as its reason' \
 check "a skipped suite is printed with its declaration's reason" \
       grep -qxF 'skipped: ide/bash/tests/macos_declared (macOS-only: ioreg)' "$tmpdir/out"
 check 'a skipped suite does not run' absent 'declared macOS-only' "$tmpdir/out"
+check 'the declaration counts only in the leading comments' \
+      has_result 'test: ide/bash/tests/macos_mentioned pass'
 
 run_fixture --suite LaunchAgents/tests/agents
 rc=$?

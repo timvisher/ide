@@ -29,9 +29,10 @@ the bash/bin/tests/*.bash files, of each root (directories such as lib/
 hold helpers and are skipped), plus, when a root has
 python/tests/, 'python3 -m unittest discover' there and
 python/tests/conformance/run.py. Off macOS, the LaunchAgents/tests/
-suites and any bash suite with a line '# timvisher_tests: macos-only
-<reason>' are skipped, not run, each printed as 'skipped: <label>
-(macOS-only: <reason>)'. The integration suites, the regular
+suites and any bash suite whose leading comments include a line
+'# timvisher_tests: macos-only <reason>' are skipped, not run, each
+printed as 'skipped: <label> (macOS-only: <reason>)'. The integration
+suites, the regular
 files in bash/tests/integration/, test against real repositories and
 tools. They run with --integration, when named with --suite, and
 wherever a run is a verdict rather than a step in a loop: a dev
@@ -542,7 +543,12 @@ macos_only_reason() {
     return 0
   fi
   [[ $kind == bash ]] || return 1
-  sed -n -E 's/^# timvisher_tests: macos-only[[:space:]]+(.+)$/\1/p' "$root/$target" | head -n 1 | grep .
+  awk '
+    NR == 1 && /^#!/ { next }
+    /^[[:space:]]*$/ { next }
+    !/^#/ { exit }
+    match($0, /^# timvisher_tests: macos-only[[:space:]]+/) { print substr($0, RLENGTH + 1); exit }
+  ' "$root/$target" | grep .
 }
 
 # Skipped, not run: off macOS a macOS-only suite has nothing to test
