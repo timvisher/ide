@@ -319,18 +319,19 @@ alias nt=ntmux
 function ntmux3__usage() {
     echo 'Usage: ntmux3 [-d | -T] [GitHub PR URL | org/repo[/branch] | path] [file]' >&2
     echo '       ntmux3 [-d | -T] org/repo/branch branch-ish' >&2
-    echo '       ntmux3 [-d | -T] -W host target...' >&2
-    echo '       ntmux3 [-d | -T] -W host --session session' >&2
+    echo '       ntmux3 [-d | -T] (-W | --workspace[=ws]) target...' >&2
+    echo '       ntmux3 [-d | -T] --workspace=ws --session session' >&2
     echo '       ntmux3 get-editor-pid [session | path]' >&2
     echo '  -d creates the session detached.  -T runs ntmux3 in a new terminal window; under an agent it' >&2
     echo '  waits for the session and reports it like -d.' >&2
     echo '  org may be an org alias.  An existing file as arg 2 opens in the editor.' >&2
     echo '  The second form stacks a new worktree for org/repo/branch on branch-ish; the target must be a' >&2
     echo '  new branch.  branch-ish may be relative: a bare branch name is resolved against org/repo.' >&2
-    echo '  -W host puts the worktree and session on host: ntmux3 there resolves the target and owns the' >&2
-    echo '  session, and a local proxy session '"'"'host|session'"'"' shows it over mosh (prefix C-M-]).  The' >&2
-    echo '  proxy starts as '"'"'host|pending/<execution>'"'"' and is renamed when host reports the session.' >&2
-    echo '  --session attaches to an existing session on host by name.  -W naming this host is a' >&2
+    echo '  --workspace=ws puts the worktree and session on workspace ws: ntmux3 there resolves the target' >&2
+    echo '  and owns the session, and a local proxy session '"'"'ws|session'"'"' shows it over mosh (prefix' >&2
+    echo '  C-M-]).  The proxy starts as '"'"'ws|pending/<execution>'"'"' and is renamed when ws reports the' >&2
+    echo '  session.  -W, or --workspace with no value, lets the provider pick the workspace.  --session' >&2
+    echo '  attaches to an existing session on ws by name.  Naming the workspace you are on is a' >&2
     echo '  local run.  The host pieces come from timvisher_ntmux3_remote, which an overlay provides.' >&2
     echo '  On a host that is itself a remote (a workspace), -T creates the session as -d would and asks' >&2
     echo '  the laptop, through the provider, to open a window on it.' >&2
@@ -1202,19 +1203,19 @@ function ntmux3__remote() {
 
     if [[ ! $host =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
     then
-        ntmux3__fail "ntmux3 -W: '${host}' is not a host name."
+        ntmux3__fail "ntmux3 --workspace: '${host}' is not a workspace name."
         return 1
     fi
 
     if [[ -n $session && $session == *[!A-Za-z0-9._/@+-]* ]]
     then
-        ntmux3__fail "ntmux3 -W --session: '${session}' is not a session name."
+        ntmux3__fail "ntmux3 --session: '${session}' is not a session name."
         return 1
     fi
 
     if { [[ -n $session ]] && (( 0 < $# )); } || { [[ -z $session ]] && (( 0 == $# )); }
     then
-        ntmux3__fail 'ntmux3 -W takes a target, or --session with no target.'
+        ntmux3__fail 'ntmux3 --workspace takes a target, or --session with no target.'
         return 1
     fi
 
@@ -1288,7 +1289,7 @@ function ntmux3__remote() {
                 printf '%s\n' "$name"
                 return 0
             fi
-            if ! ntmux3__wait_for_terminal "$log" "$execution" '' "$offset" "ntmux3 -W ${host}"
+            if ! ntmux3__wait_for_terminal "$log" "$execution" '' "$offset" "ntmux3 --workspace=${host}"
             then
                 tmux kill-session -t "$id" 2>/dev/null
                 return 1
@@ -1334,6 +1335,21 @@ function ntmux3__remote_host() {
     fi
 }
 
+function ntmux3__remote_pick() {
+    local picked
+    if ! command -v timvisher_ntmux3_remote > /dev/null
+    then
+        ntmux3__fail 'ntmux3 -W needs a remote provider: timvisher_ntmux3_remote is not on PATH.'
+        return 1
+    fi
+    if ! picked=$(timvisher_ntmux3_remote pick) || [[ -z $picked ]]
+    then
+        ntmux3__fail 'ntmux3 -W: the provider could not pick a workspace; name one with --workspace=<ws>.'
+        return 1
+    fi
+    printf '%s\n' "$picked"
+}
+
 function ntmux3__self() {
     command -v timvisher_ntmux3_remote > /dev/null || return 1
     timvisher_ntmux3_remote self 2>/dev/null
@@ -1354,7 +1370,7 @@ function ntmux3__terminal_elsewhere() {
     local name host shown
     if [[ -n $remote ]]
     then
-        local -a args=(-d -W "$remote")
+        local -a args=(-d "--workspace=${remote}")
         [[ -z $session ]] || args+=(--session "$session")
         name=$(ntmux3 "${args[@]}" "$@") || return 1
         host=$remote
@@ -1367,7 +1383,7 @@ function ntmux3__terminal_elsewhere() {
 
     if ! timvisher_ntmux3_remote window "$host" "$shown" "$execution" >&2
     then
-        ntmux3__fail "tmux session '${name}' is ready here, but the laptop could not open a window on it; attach with ntmux3 -W ${host} --session ${shown} from the laptop."
+        ntmux3__fail "tmux session '${name}' is ready here, but the laptop could not open a window on it; attach with ntmux3 --workspace=${host} --session ${shown} from the laptop."
         return 1
     fi
     printf '%s\n' "$name"
@@ -1381,7 +1397,7 @@ function ntmux3() {
         return
     fi
 
-    local mode='' remote='' session='' remote_given=''
+    local mode='' remote='' session='' remote_given='' named=''
     while (( 0 < $# ))
     do
         case $1 in
@@ -1394,15 +1410,22 @@ function ntmux3() {
                 mode=$1
                 shift
                 ;;
-            -W)
-                if [[ -z ${2-} ]]
+            -W|--workspace)
+                remote=''
+                remote_given=true
+                named=''
+                shift
+                ;;
+            --workspace=*)
+                remote=${1#--workspace=}
+                if [[ -z $remote ]]
                 then
                     ntmux3__usage
                     return
                 fi
-                remote=$2
                 remote_given=true
-                shift 2
+                named=true
+                shift
                 ;;
             --session)
                 if [[ -z ${2-} ]]
@@ -1419,10 +1442,15 @@ function ntmux3() {
         esac
     done
 
-    if [[ -n $session && -z $remote_given ]]
+    if [[ -n $session && -z $named ]]
     then
-        ntmux3__fail 'ntmux3 --session needs -W <host>.'
+        ntmux3__fail 'ntmux3 --session needs --workspace=<ws>.'
         return
+    fi
+
+    if [[ -n $remote_given && -z $named ]]
+    then
+        remote=$(ntmux3__remote_pick) || return 1
     fi
 
     if [[ -n $remote_given ]]
@@ -1445,7 +1473,7 @@ function ntmux3() {
             then
                 set -- --session "$session" "$@"
             fi
-            set -- -W "$remote" "$@"
+            set -- "--workspace=${remote}" "$@"
         fi
         ntmux3__terminal "$@"
         return
@@ -1466,7 +1494,7 @@ function ntmux3() {
 
     if [[ -n $session ]]
     then
-        ntmux3__fail 'ntmux3 -W --session names a session on another host, but -W names this host.'
+        ntmux3__fail 'ntmux3 --session names a session on another workspace, but --workspace names this one.'
         return
     fi
 
