@@ -521,6 +521,20 @@ check 'only the newest 100 runs are kept' \
 check 'the newest run is among them' \
       test -d "$(sed -n 's/^run: \(.*\) (peak.*/\1/p' "$tmpdir/out")"
 
+mkdir -p "$runs/29991231T000000Z-1"
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  Seq Host Starttime JobRuntime Send Receive Exitval Signal Command \
+  1 : 0 1.0 0 0 0 0 'source state.bash && run_suite 0 ide/bash/tests/pass' \
+  2 : 0 300.0 0 0 0 0 'source state.bash && run_suite 1 system-extensions/bash/tests/overlay_pass' \
+  > "$runs/29991231T000000Z-1/joblog"
+run_fixture --jobs 1 --suite bash/tests/pass --suite "$fover/bash/tests/overlay_pass"
+kept=$(sed -n 's/^run: \(.*\) (peak load average [0-9.]*)$/\1/p' "$tmpdir/out")
+check 'the suite that took longest in kept runs starts first' \
+      eval '[[ $(awk -F"\t" "\$1 == 1 { print \$NF }" "$kept/joblog") == *" system-extensions/bash/tests/overlay_pass" ]]'
+check 'both suites still run and are recorded' \
+      eval 'has_result "test: ide/bash/tests/pass pass" && has_result "test: system-extensions/bash/tests/overlay_pass pass"'
+rm -rf -- "$runs/29991231T000000Z-1"
+
 suite "$fcore/bash/tests/dirty" <<'SUITE'
 touch dirty-file
 echo 'PASS: wrote'
