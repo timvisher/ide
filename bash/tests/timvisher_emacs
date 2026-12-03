@@ -953,15 +953,20 @@ check 'agent-shell is-wedged, undetermined: never says the shell is wedged' \
 check 'agent-shell is-wedged, undetermined: forecloses recover fork and names the budget it had' \
       eval "stderr_has 'NOT grounds for' && stderr_has 'within 1s (timeout)' && stderr_has 'Retry with a longer budget'"
 
-for (( i = 0; i < 12; i += 1 ))
-do
-  emacsclient -s "$socket_dir/tvwedge" -w 1 --eval '(emacs-pid)' > /dev/null 2> "$tmpdir/wedge-backlog-err"
-  grep -qi 'connection refused' "$tmpdir/wedge-backlog-err" && break
-done
-CLAUDE_CONFIG_DIR=$tmpdir/claude emacs_tool agent-shell is-wedged --timeout 1 tvwedge-7w
-rc=$?
-check 'agent-shell is-wedged, an Emacs refusing probes: undetermined, and a longer budget is not the advice' \
-      eval "(( rc == 1 )) && stderr_has '(refused)' && ! stderr_has 'Retry with a longer budget'"
+# macOS only, as with the busy Emacs above: Linux leaves the connect
+# waiting rather than refusing it.
+if [[ $(uname -s) == Darwin ]]
+then
+  for (( i = 0; i < 12; i += 1 ))
+  do
+    emacsclient -s "$socket_dir/tvwedge" -w 1 --eval '(emacs-pid)' > /dev/null 2> "$tmpdir/wedge-backlog-err"
+    grep -qi 'connection refused' "$tmpdir/wedge-backlog-err" && break
+  done
+  CLAUDE_CONFIG_DIR=$tmpdir/claude emacs_tool agent-shell is-wedged --timeout 1 tvwedge-7w
+  rc=$?
+  check 'agent-shell is-wedged, an Emacs refusing probes: undetermined, and a longer budget is not the advice' \
+        eval "(( rc == 1 )) && stderr_has '(refused)' && ! stderr_has 'Retry with a longer budget'"
+fi
 
 # cleanup looks like the repair for an unreachable Emacs and is the
 # opposite: it would kill the live sessions it appears to fix. It now
