@@ -28,7 +28,10 @@ ai/HOME/.agents/skills/*/scripts/tests/ and LaunchAgents/tests/, and
 the bash/bin/tests/*.bash files, of each root (directories such as lib/
 hold helpers and are skipped), plus, when a root has
 python/tests/, 'python3 -m unittest discover' there and
-python/tests/conformance/run.py. The integration suites, the regular
+python/tests/conformance/run.py. Off macOS, the LaunchAgents/tests/
+suites and any bash suite with a line '# timvisher_tests: macos-only
+<reason>' are skipped, not run, each printed as 'skipped: <label>
+(macOS-only: <reason>)'. The integration suites, the regular
 files in bash/tests/integration/, test against real repositories and
 tools. They run with --integration, when named with --suite, and
 wherever a run is a verdict rather than a step in a loop: a dev
@@ -531,16 +534,51 @@ then
   tiers=("${tiers[@]}")
 fi
 
+macos_only_reason() {
+  local root=$1 kind=$2 target=$3
+  if [[ $target == LaunchAgents/* ]]
+  then
+    printf 'launchd\n'
+    return 0
+  fi
+  [[ $kind == bash ]] || return 1
+  sed -n -E 's/^# timvisher_tests: macos-only[[:space:]]+(.+)$/\1/p' "$root/$target" | head -n 1 | grep .
+}
+
+# Skipped, not run: off macOS a macOS-only suite has nothing to test
+# against, so its pass would mean nothing and its failure would be the
+# platform's, not the code's.
+skipped=()
+skip_reasons=()
+if [[ $(uname -s) != Darwin ]]
+then
+  for i in "${!labels[@]}"
+  do
+    reason=$(macos_only_reason "${roots[i]}" "${kinds[i]}" "${targets[i]}") || continue
+    skipped+=("${labels[i]}")
+    skip_reasons+=("$reason")
+    unset 'labels[i]' 'roots[i]' 'kinds[i]' 'targets[i]' 'tiers[i]'
+  done
+  labels=("${labels[@]}")
+  roots=("${roots[@]}")
+  kinds=("${kinds[@]}")
+  targets=("${targets[@]}")
+  tiers=("${tiers[@]}")
+fi
+
 # The selection, without running anything: what a run would cover is
 # worth being able to ask, and is the only cheap way to test which tier
 # a worktree gets.
 if [[ -n $list_suites ]]
 then
-  printf '%s\n' "${labels[@]}"
+  if (( 0 < ${#labels[@]} ))
+  then
+    printf '%s\n' "${labels[@]}"
+  fi
   exit 0
 fi
 
-(( 0 < ${#labels[@]} )) || die 'No suites found'
+(( 0 < ${#labels[@]} + ${#skipped[@]} )) || die 'No suites found'
 
 results=${TIMVISHER_DEV_CI_RESULTS_FILE:-}
 
@@ -550,6 +588,14 @@ record() {
     printf '%s\n' "$*" >> "$results"
   fi
 }
+
+for i in "${!skipped[@]}"
+do
+  printf 'skipped: %s (macOS-only: %s)\n' "${skipped[i]}" "${skip_reasons[i]}"
+  record "test: ${skipped[i]} skip"
+done
+
+(( 0 < ${#labels[@]} )) || exit 0
 
 value='("[^"]*"|'"'[^']*'"'|\$\([^)]*\)|[^[:space:];&|#]*)'
 name_value="[[:alpha:]_][[:alnum:]_]*=${value}"

@@ -316,6 +316,10 @@ mkdir -p "$fcore/LaunchAgents/tests" "$fcore/bash/bin/tests" || exit 1
 suite "$fcore/LaunchAgents/tests/agents" <<'SUITE'
 echo 'PASS: launch agents'
 SUITE
+suite "$fcore/bash/tests/macos_declared" <<'SUITE'
+# timvisher_tests: macos-only ioreg
+echo 'PASS: declared macOS-only'
+SUITE
 suite "$fcore/bash/bin/tests/wrapper.bash" <<'SUITE'
 echo 'PASS: wrapper'
 SUITE
@@ -364,9 +368,22 @@ done
 
 results="$tmpdir/results"
 
+mkdir -p "$tmpdir/fake_uname" || exit 1
+cat > "$tmpdir/fake_uname/uname" <<FAKE
+#!/usr/bin/env bash
+if [[ \${1-} == -s ]]
+then
+  cat '$tmpdir/uname'
+else
+  exec /usr/bin/uname "\$@"
+fi
+FAKE
+chmod +x "$tmpdir/fake_uname/uname" || exit 1
+printf 'Darwin\n' > "$tmpdir/uname"
+
 run_fixture() {
   : > "$results"
-  (cd "$fcore" && TMPDIR="$tmpdir/runtmp" TIMVISHER_DEV_CI_RESULTS_FILE="$results" \
+  (cd "$fcore" && PATH="$tmpdir/fake_uname:$PATH" TMPDIR="$tmpdir/runtmp" TIMVISHER_DEV_CI_RESULTS_FILE="$results" \
     as_caller "$script" --overlay "$fover" --timeout 20 "$@" >"$tmpdir/out" 2>"$tmpdir/err")
 }
 
@@ -428,7 +445,8 @@ check 'directories in a test directory are not suites' \
 check 'a suite giving a child its own HOME is allowed' \
       has_result 'test: ide/bash/tests/prefix_home pass'
 check 'overlay suites run' has_result 'test: system-extensions/bash/tests/overlay_pass pass'
-check 'LaunchAgents/tests suites run' has_result 'test: ide/LaunchAgents/tests/agents pass'
+check 'LaunchAgents/tests suites run on macOS' has_result 'test: ide/LaunchAgents/tests/agents pass'
+check 'a macos-only suite runs on macOS' has_result 'test: ide/bash/tests/macos_declared pass'
 check 'bash/bin/tests/*.bash suites run' has_result 'test: ide/bash/bin/tests/wrapper.bash pass'
 check 'other files in bash/bin/tests are not suites' absent 'notes.txt' "$results"
 check 'python unittest runs as a suite' has_result 'test: ide/python/tests fail'
@@ -455,6 +473,31 @@ check 'the run directory is removed' \
       test -z "$(/usr/bin/find "$tmpdir/runtmp" -mindepth 1 -maxdepth 1)"
 check 'a default run skips the integration suites' \
       absent '/bash/tests/integration/' "$results"
+
+printf 'Linux\n' > "$tmpdir/uname"
+run_fixture --suite bash/tests/pass --suite LaunchAgents/tests/agents --suite bash/tests/macos_declared
+rc=$?
+check 'off macOS a run with only passing and skipped suites exits 0' test "$rc" = 0
+check 'off macOS a LaunchAgents/tests suite is recorded as skipped' \
+      has_result 'test: ide/LaunchAgents/tests/agents skip'
+check 'off macOS a suite declaring macos-only is recorded as skipped' \
+      has_result 'test: ide/bash/tests/macos_declared skip'
+check 'off macOS the other suites still run' has_result 'test: ide/bash/tests/pass pass'
+check 'a skipped suite is printed with launchd as its reason' \
+      grep -qxF 'skipped: ide/LaunchAgents/tests/agents (macOS-only: launchd)' "$tmpdir/out"
+check "a skipped suite is printed with its declaration's reason" \
+      grep -qxF 'skipped: ide/bash/tests/macos_declared (macOS-only: ioreg)' "$tmpdir/out"
+check 'a skipped suite does not run' absent 'declared macOS-only' "$tmpdir/out"
+
+run_fixture --suite LaunchAgents/tests/agents
+rc=$?
+check 'off macOS a run of only skipped suites exits 0' \
+      eval '(( rc == 0 )) && has_result "test: ide/LaunchAgents/tests/agents skip"'
+
+run_fixture --list-suites
+check 'off macOS --list-suites leaves out the macOS-only suites' \
+      eval 'grep -qxF ide/bash/tests/pass "$tmpdir/out" && absent LaunchAgents "$tmpdir/out" && absent macos_declared "$tmpdir/out"'
+printf 'Darwin\n' > "$tmpdir/uname"
 
 run_fixture --integration
 check '--integration runs the integration suites' \
