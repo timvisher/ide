@@ -4,6 +4,8 @@
 
 set -euo pipefail
 
+org_tools=$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib/org_tools.el
+
 if [[ $# -lt 2 ]]
 then
   echo 'Usage: org-extract <file.org> <heading-text>' >&2
@@ -20,10 +22,7 @@ then
 fi
 
 emacs --batch \
-  --eval "(require 'package)" \
-  --eval "(package-initialize)" \
-  --eval '(prepare-user-lisp)' \
-  --eval '(load "~/.config/emacs/init.el")' \
+  -l "$org_tools" \
   --eval "(progn
            (require 'org)
            (find-file \"$file\")
