@@ -734,26 +734,33 @@ CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/onlybusy2:$PATH" emacs_tool agent
 check 'agent-shell ls: a busy Emacs with backlog to spare is unreachable by timeout' \
       eval "[[ \$(field '.unreachable[].reason') == timeout ]]"
 
-backlog_refused=no
-for (( i = 0; i < 12; i += 1 ))
-do
-  emacsclient -s "$socket_dir/tvbusy2" -w 1 --eval '(emacs-pid)' > /dev/null 2> "$tmpdir/backlog-err"
-  if grep -qi 'connection refused' "$tmpdir/backlog-err"
-  then
-    backlog_refused=yes
-    break
-  fi
-done
-check 'a busy Emacs refuses connections outright once its probe backlog is full' \
-      test "$backlog_refused" = yes
+# macOS only: there a full backlog refuses the next connect at once.
+# Linux takes one more and then leaves a blocking connect waiting, so
+# emacsclient hangs on the busy Emacs instead of being refused, and the
+# listing above, a timeout, is all there is to check.
+if [[ $(uname -s) == Darwin ]]
+then
+  backlog_refused=no
+  for (( i = 0; i < 12; i += 1 ))
+  do
+    emacsclient -s "$socket_dir/tvbusy2" -w 1 --eval '(emacs-pid)' > /dev/null 2> "$tmpdir/backlog-err"
+    if grep -qi 'connection refused' "$tmpdir/backlog-err"
+    then
+      backlog_refused=yes
+      break
+    fi
+  done
+  check 'a busy Emacs refuses connections outright once its probe backlog is full' \
+        test "$backlog_refused" = yes
 
-CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/onlybusy2:$PATH" emacs_tool agent-shell ls --timeout 1
-check 'agent-shell ls: an Emacs refusing probes is reported refused, not timed out' \
-      eval "[[ \$(field '.unreachable[].reason') == refused ]]"
+  CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/onlybusy2:$PATH" emacs_tool agent-shell ls --timeout 1
+  check 'agent-shell ls: an Emacs refusing probes is reported refused, not timed out' \
+        eval "[[ \$(field '.unreachable[].reason') == refused ]]"
 
-CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/onlybusy2:$PATH" emacs_tool agent-shell ls --format table --timeout 1
-check 'agent-shell ls --format table: a refused probe does not claim it waited out the budget' \
-      eval "grep -q 'unreachable: Emacs $busy2_pid .* refused the probe' '$tmpdir/stderr' && ! grep -q 'did not answer within' '$tmpdir/stderr'"
+  CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/onlybusy2:$PATH" emacs_tool agent-shell ls --format table --timeout 1
+  check 'agent-shell ls --format table: a refused probe does not claim it waited out the budget' \
+        eval "grep -q 'unreachable: Emacs $busy2_pid .* refused the probe' '$tmpdir/stderr' && ! grep -q 'did not answer within' '$tmpdir/stderr'"
+fi
 
 emacs_tool agent-shell ls --format yaml
 rc=$?
