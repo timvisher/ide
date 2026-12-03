@@ -27,14 +27,16 @@ Suites are the regular files directly in bash/tests/,
 ai/HOME/.agents/skills/*/scripts/tests/ and LaunchAgents/tests/, and
 the bash/bin/tests/*.bash files, of each root (directories such as lib/
 hold helpers and are skipped), plus, when a root has
-python/tests/, 'python3 -m unittest discover' there and
-python/tests/conformance/run.py. Off macOS, the LaunchAgents/tests/
-suites and any bash suite whose leading comments include a line
-'# timvisher_tests: macos-only <reason>' are skipped, not run, each
-printed as 'skipped: <label> (macOS-only: <reason>)'. The integration
-suites, the regular
-files in bash/tests/integration/, test against real repositories and
-tools. They run with --integration, when named with --suite, and
+python/tests/, 'python3 -m unittest discover' there as a suite per
+python/tests/test*.py module (one suite for the whole directory when
+it has no test modules, or has some in subpackages; --suite
+python/tests names them all), and python/tests/conformance/run.py.
+Off macOS, the LaunchAgents/tests/ suites and any bash suite whose
+leading comments include a line '# timvisher_tests: macos-only
+<reason>' are skipped, not run, each printed as 'skipped: <label>
+(macOS-only: <reason>)'. The integration suites, the regular files in
+bash/tests/integration/, test against real repositories and tools.
+They run with --integration, when named with --suite, and
 wherever a run is a verdict rather than a step in a loop: a dev
 integration worktree, the worktree dev_ci integrates in, and a trunk.
 A feature branch keeps the fast loop and opts in.
@@ -454,9 +456,27 @@ do
     [[ -f $t ]] || continue
     add_suite "$root" bash "${t#"$root"/}" integration
   done
+  # A suite per top-level test module, so they spread across the jobs
+  # rather than running one after another in a single process. Test
+  # modules in subpackages would be missed that way, so then the whole
+  # directory stays one suite.
   if [[ -d $root/python/tests ]]
   then
-    add_suite "$root" unittest python/tests
+    modules=()
+    for t in "$root"/python/tests/test*.py
+    do
+      [[ -f $t ]] && modules+=("${t#"$root"/}")
+    done
+    if (( 0 < ${#modules[@]} )) &&
+       [[ -z $(/usr/bin/find "$root/python/tests" -mindepth 2 -name 'test*.py' -print -quit) ]]
+    then
+      for t in "${modules[@]}"
+      do
+        add_suite "$root" unittest "$t"
+      done
+    else
+      add_suite "$root" unittest python/tests
+    fi
   fi
   if [[ -f $root/python/tests/conformance/run.py ]]
   then
@@ -509,7 +529,8 @@ then
     found=
     for i in "${!all_labels[@]}"
     do
-      if [[ $path == "${all_roots[i]}/${all_targets[i]}" ]]
+      if [[ $path == "${all_roots[i]}/${all_targets[i]}" ]] ||
+         [[ ${all_kinds[i]} == unittest && $path == "${all_roots[i]}/python/tests" ]]
       then
         labels+=("${all_labels[i]}")
         roots+=("${all_roots[i]}")
@@ -697,7 +718,10 @@ run_suite() {
 
   case $kind in
     bash) suite_cmd=(bash "$target") ;;
-    unittest) suite_cmd=(python3 -m unittest discover -s python/tests -t python/tests) ;;
+    unittest)
+      suite_cmd=(python3 -m unittest discover -s python/tests -t python/tests)
+      [[ $target == python/tests ]] || suite_cmd+=(-p "${target##*/}")
+      ;;
     conformance) suite_cmd=(python3 "$target") ;;
   esac
 
