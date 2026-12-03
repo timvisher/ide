@@ -139,6 +139,11 @@ permission prompt that the human has to approve.
 it. `-W`, or `--workspace` with no value, means "some workspace": the
 provider picks one, and ntmux3 then goes on as if you'd named it. The
 value only ever follows `=`, so the word after `-W` is always the target.
+A proxy here already started with the same target wins first. Then the
+Datadog provider prefers a running workspace that already has the
+target's worktree or session (asked of each workspace, for an
+`org/repo/branch` target), else picks a running one at random. It never
+creates one; with none running it fails, saying to top one up.
 
 ntmux3 on the workspace resolves the target and owns the session; this
 host never works out its name. Locally you get a proxy session

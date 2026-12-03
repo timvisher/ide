@@ -1263,6 +1263,7 @@ function ntmux3__remote() {
             @ntmux3_host "$host"
             @ntmux3_name "${session:-pending}"
             @ntmux3_execution "$execution"
+            @ntmux3_target "${1-}"
             status on
             status-style 'fg=colour88,bg=default'
             status-left '#{@ntmux3_host}:#{@ntmux3_name}'
@@ -1335,14 +1336,27 @@ function ntmux3__remote_host() {
     fi
 }
 
+# A proxy here started with the same target names its workspace without
+# anything resolving the target: the same string, not the same branch.
 function ntmux3__remote_pick() {
-    local picked
+    local target=${1-} picked host proxy_target
+    if [[ -n $target ]]
+    then
+        while IFS=$'\t' read -r host proxy_target
+        do
+            if [[ -n $host && $proxy_target == "$target" ]]
+            then
+                printf '%s\n' "$host"
+                return 0
+            fi
+        done < <(tmux list-sessions -F $'#{@ntmux3_host}\t#{@ntmux3_target}' 2>/dev/null)
+    fi
     if ! command -v timvisher_ntmux3_remote > /dev/null
     then
         ntmux3__fail 'ntmux3 -W needs a remote provider: timvisher_ntmux3_remote is not on PATH.'
         return 1
     fi
-    if ! picked=$(timvisher_ntmux3_remote pick) || [[ -z $picked ]]
+    if ! picked=$(timvisher_ntmux3_remote pick ${target:+"$target"}) || [[ -z $picked ]]
     then
         ntmux3__fail 'ntmux3 -W: the provider could not pick a workspace; name one with --workspace=<ws>.'
         return 1
@@ -1450,7 +1464,7 @@ function ntmux3() {
 
     if [[ -n $remote_given && -z $named ]]
     then
-        remote=$(ntmux3__remote_pick) || return 1
+        remote=$(ntmux3__remote_pick "${1-}") || return 1
     fi
 
     if [[ -n $remote_given ]]
