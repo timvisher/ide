@@ -2472,8 +2472,10 @@ existing_ancestor() {
   printf '%s\n' "$path"
 }
 
+# /proc first where there is one, not lsof: on a Linux workspace one
+# lsof call takes about 45 seconds and the /proc walk about 2.
 open_paths_snapshot() {
-  if command -v lsof >/dev/null 2>&1
+  if [[ ! -d /proc/self/fd ]] && command -v lsof >/dev/null 2>&1
   then
     lsof -n -P -w -F pcn 2>/dev/null | awk '
       /^p/ { pid = substr($0, 2) }

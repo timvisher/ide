@@ -386,7 +386,16 @@ class InfoTest(unittest.TestCase):
 
     def test_a_missing_gh_is_an_error_not_a_traceback(self):
         (self.bin / "gh").unlink()
-        rc, out, err = self.run_gh("info", ".archived", PATH=f"{self.bin}:/usr/bin:/bin")
+        # A copy of /usr/bin and /bin without gh, not the directories
+        # themselves: some hosts (Debian workspace images) ship gh there.
+        system = self.tmp / "system-without-gh"
+        system.mkdir()
+        for directory in (pathlib.Path("/usr/bin"), pathlib.Path("/bin")):
+            for tool in directory.iterdir():
+                link = system / tool.name
+                if tool.name != "gh" and not os.path.lexists(link):
+                    link.symlink_to(tool)
+        rc, out, err = self.run_gh("info", ".archived", PATH=f"{self.bin}:{system}")
         self.assertEqual((1, ""), (rc, out))
         self.assertIn("gh is not installed", err)
         self.assertNotIn("Traceback", err)
