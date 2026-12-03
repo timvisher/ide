@@ -79,9 +79,17 @@ start_emacs() {
 
 idle='(while t (accept-process-output nil 1))'
 
+# Busy is a served Emacs that is stopped, not one spinning in (while t):
+# its socket still queues connections and never answers, and it doesn't
+# hold a core for the rest of the suite.
+start_busy_emacs() {
+  start_emacs "$1" "$idle"
+  kill -STOP "$started_pid"
+}
+
 start_emacs tvserved "$idle"
 served_pid=$started_pid
-start_emacs tvbusy '(while t)'
+start_busy_emacs tvbusy
 busy_pid=$started_pid
 start_emacs '' "$idle"
 unserved_pid=$started_pid
@@ -442,7 +450,10 @@ check 'agent-shell get-server, a match plus an Emacs that could not be asked: re
 check 'agent-shell get-server, scan ambiguous: names the Emacs that matched and the one that stayed silent' \
       eval "stderr_has 'Emacs $shell_pid has one' && stderr_has '$busy_pid'"
 
-CLAUDE_CONFIG_DIR=$tmpdir/claude-empty PATH="$tmpdir/onlyours:$PATH" emacs_tool agent-shell send --timeout 1 abcd1111-0000 "$tmpdir/message"
+# send resolves with the probe budget, not its --timeout, so against an
+# Emacs that never answers this case would wait the whole default.
+CLAUDE_CONFIG_DIR=$tmpdir/claude-empty PATH="$tmpdir/onlyours:$PATH" TIMVISHER_EMACS_PROBE_TIMEOUT=2 \
+  emacs_tool agent-shell send --timeout 1 abcd1111-0000 "$tmpdir/message"
 rc=$?
 check 'agent-shell send, a match plus an Emacs that could not be asked: delivers nothing and says why' \
       eval '(( rc == 1 )) && stdout_empty && stderr_has "\"code\":\"timvisher_emacs_session_scan_ambiguous\""'
@@ -669,9 +680,9 @@ check 'agent-shell ls, every server answering: exits 0 with nothing unreachable'
 # ran at once is a fact about their intervals, true at load average 2
 # or 200; a wall-clock bound is only that fact plus an assumption about
 # the machine, and this suite runs beside others that break it.
-start_emacs tvpar1 '(while t)'
+start_busy_emacs tvpar1
 par1_pid=$started_pid
-start_emacs tvpar2 '(while t)'
+start_busy_emacs tvpar2
 par2_pid=$started_pid
 mkdir -p "$tmpdir/onlypar" || exit 1
 cat > "$tmpdir/onlypar/lsof" <<FAKE
@@ -703,7 +714,7 @@ check 'agent-shell ls: the probes overlap in time, so one budget covers them bot
 # still running well past 3 seconds is the assertion; an Emacs with
 # abandoned probes already queued on its socket starts refusing
 # connections outright and would answer at once.
-start_emacs tvbusy2 '(while t)'
+start_busy_emacs tvbusy2
 busy2_pid=$started_pid
 mkdir -p "$tmpdir/onlybusy2" || exit 1
 cat > "$tmpdir/onlybusy2/lsof" <<FAKE
@@ -719,9 +730,10 @@ other_pids+=("$default_budget_pid")
 sleep 8
 check 'agent-shell ls: the default probe budget is well past the 3 seconds it used to be' \
       kill -0 "$default_budget_pid"
-# INT, not KILL: bash reports a job killed by SIGKILL on stderr, which
-# reads like a suite failure.
-kill -INT "$default_budget_pid" 2>/dev/null
+# TERM, not KILL: bash reports a job killed by SIGKILL on stderr, which
+# reads like a suite failure. Not INT either: a background job starts with
+# SIGINT ignored, so ls would run out its whole budget first.
+kill -TERM "$default_budget_pid" 2>/dev/null
 pkill -9 -f "emacsclient -s $socket_dir/tvbusy2" 2>/dev/null
 wait "$default_budget_pid" 2>/dev/null
 
@@ -925,13 +937,14 @@ check 'agent-shell recover with an unknown strategy: usage on stderr, exit 2' \
 start_emacs tvwedge "(progn
   (with-temp-file \"$tmpdir/wedge-child-pid\"
     (insert (number-to-string (process-id (start-process \"wedgechild\" nil \"sleep\" \"300\")))))
-  (while t))"
+  $idle)"
 wedge_pid=$started_pid
 SECONDS=0
 until [[ -s $tmpdir/wedge-child-pid ]] || (( 20 < SECONDS ))
 do
   sleep 0.1
 done
+kill -STOP "$wedge_pid"
 wedge_child=$(< "$tmpdir/wedge-child-pid")
 other_pids+=("$wedge_child")
 printf '{"pid": %s, "sessionId": "wedge000-0000", "name": "tvwedge-7w", "messagingSocketPath": "/tmp/wedge.sock"}\n' \
@@ -1001,6 +1014,9 @@ rc=$?
 check 'cleanup with a non-numeric --timeout: usage on stderr, exit 2' \
       eval '(( rc == 2 )) && stdout_empty'
 
+# Resumed first: a stopped process holds cleanup's TERM until its kill -9
+# fallback 5s later.
+kill -CONT "$wedge_pid"
 CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/cleanupbin:$PATH" emacs_tool cleanup --no-dry-run --even-with-agent-shells
 rc=$?
 SECONDS=0
