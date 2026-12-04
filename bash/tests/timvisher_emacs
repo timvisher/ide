@@ -702,10 +702,17 @@ cat > "$tmpdir/onlypar/lsof" <<FAKE
 #!/usr/bin/env bash
 "$real_lsof" "\$@" | awk -v keep=" $par1_pid $par2_pid " '/^p/ { on = index(keep, " " substr(\$0, 2) " ") } on'
 FAKE
+# A probe that runs past its budget is killed by timvisher_emacs, which
+# can come before emacsclient's own -w gives up, so a killed probe logs
+# its end too.
 cat > "$tmpdir/onlypar/emacsclient" <<FAKE
 #!/usr/bin/env bash
+child=
+trap '[[ -n \$child ]] && kill "\$child" 2>/dev/null; printf "end %(%s)T\\n" -1 >> "$tmpdir/par-log"; exit 143' TERM
 printf 'start %(%s)T\n' -1 >> "$tmpdir/par-log"
-"$(command -v emacsclient)" "\$@"
+"$(command -v emacsclient)" "\$@" &
+child=\$!
+wait "\$child"
 rc=\$?
 printf 'end %(%s)T\n' -1 >> "$tmpdir/par-log"
 exit \$rc
