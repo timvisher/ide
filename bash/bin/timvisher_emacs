@@ -36,7 +36,7 @@ timvisher_emacs__schema_version=1
 # contention, not health. 60 clears the worst contention measured on a
 # loaded Emacs (36s for '(emacs-pid)', 2026-11-14) rather than the cost
 # of the query itself, which is microseconds whatever the buffer count.
-timvisher_emacs__probe_timeout=60
+timvisher_emacs__probe_timeout=${TIMVISHER_EMACS_PROBE_TIMEOUT:-60}
 
 timvisher_emacs__prompt_cell_jq='def prompt_cell: (.permission_prompt // "-") | split("\n") | map(select(test("^```") | not)) | join(" ")
   | gsub("[[:space:]]+"; " ") | if 60 < length then .[0:59] + "…" else . end;'
@@ -143,6 +143,9 @@ Usage: timvisher_emacs server ls [--schema-version <N>]
 
 Servers are found by the pid of the Emacs that owns them, whatever the
 server is named and wherever its socket lives.
+
+TIMVISHER_EMACS_PROBE_TIMEOUT sets the probe budget used wherever a
+default of 60 is given above (default 60).
 
 A <session> names the agent-shell's Claude session: its id, its name (ide-3f), its
 ListAgents ref (4b1e9a), or both as ListAgents prints them ("ide-3f
