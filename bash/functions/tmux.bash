@@ -333,8 +333,10 @@ function ntmux3__usage() {
     echo '  session.  -W, or --workspace with no value, lets the provider pick the workspace.  --session' >&2
     echo '  attaches to an existing session on ws by name.  Naming the workspace you are on is a' >&2
     echo '  local run.  The host pieces come from timvisher_ntmux3_remote, which an overlay provides.' >&2
-    echo '  On a host that is itself a remote (a workspace), -T creates the session as -d would and asks' >&2
-    echo '  the laptop, through the provider, to open a window on it.' >&2
+    echo '  On a workspace, -T never opens a local window: it creates the session as -d would (on this' >&2
+    echo '  workspace, or with --workspace=other on that one) and asks the laptop, through the provider' >&2
+    echo '  and the agent relay'"'"'s window op, to open a window attached to it; if the laptop can'"'"'t be' >&2
+    echo '  reached or refuses, it fails saying the session is ready and how to attach from the laptop.' >&2
     echo '  get-editor-pid prints the pid of the Emacs in a session'"'"'s editor window; the session is a' >&2
     echo '  name, or a path whose session ntmux3 would use, and defaults to the current worktree'"'"'s.' >&2
     echo '  TIMVISHER_AGENT_SHELL_AGENT=claude|codex starts that agent-shell in a new session'"'"'s editor' >&2

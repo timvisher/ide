@@ -69,7 +69,22 @@ ntmux3 -d timvisher-dd agent-shell-plus timvisher/my-feature
 
 ## Opening a worktree in a terminal window (-T)
 
-`-T` opens a new terminal window (Ghostty, via the `timvisher
+**On a workspace, `-T` never opens a local window.** A workspace has no
+screen. There, `-T` creates the worktree and session on the workspace,
+as `-d` would, and prints the session's name. Then it asks the laptop,
+through the provider (`timvisher_ntmux3_remote window`) and the agent
+relay, to open a window on the laptop. That window is attached to the
+session through a proxy: what `ntmux3 --workspace=<this workspace>
+--session <session>` gives you on the laptop. It needs the relay's window
+op (timvisher-ide-datadog-system-extensions #55) live on the laptop. If
+the laptop can't be reached or refuses, the session is still there, and
+`-T` fails with `ntmux3_failed`: "tmux session '<session>' is ready here,
+but the laptop could not open a window on it; attach with ntmux3
+--workspace=<ws> --session <session> from the laptop." See "On a
+workspace (-W, --workspace)" for `-T --workspace=<other>` from a
+workspace. The rest of this section is the laptop's `-T`.
+
+On the laptop, `-T` opens a new terminal window (Ghostty, via the `timvisher
 Terminal` AppleScript library) and types a readable `ntmux3 <args>`
 command into it, so the human watches the clone, ends up attached to
 the tmux session, and has the command in their history to rerun.
@@ -171,11 +186,24 @@ source ~/.bashrc && session_name=$(ntmux3 --workspace=<ws> -d org/repo/branch)
 - A rerun that resolves to a session that already has a proxy hands off
   to that one.
 - Naming the workspace you're on is a plain local run.
-- On a workspace there's no window to open, so `-T` (with or without
-  `--workspace=<other>`) creates the session as `-d` would, prints its
-  name, and asks the laptop through the provider
-  (`timvisher_ntmux3_remote window <ws> <session> <execution>`) to open a
-  window on it by identity.
+- On a workspace, `-T` never opens a local window; it asks the laptop
+  for one, through the provider (`timvisher_ntmux3_remote window <ws>
+  <session> <execution>`) and the agent relay's window op (#55, which
+  must be live on the laptop). Which workspace owns the session:
+  - plain `-T` on workspace A: A creates and owns the session, as `-d`
+    would, and prints its name. The laptop's window shows it through
+    `ntmux3 --workspace=A --session <session>`.
+  - `-T --workspace=B` on workspace A: B resolves the target and owns
+    the session. A gets a proxy `B|<session>`, as `-d --workspace=B`
+    would, and prints that name. The laptop's window attaches to B's
+    session directly (`ntmux3 --workspace=B --session <session>`), not
+    through A's proxy.
+
+  The window request carries the owner, the session and the execution
+  id, never the target, so the laptop resolves nothing. If the laptop
+  can't be reached or refuses, `-T` exits 1 with `ntmux3_failed` saying
+  the session is ready and giving the laptop command to attach to it.
+  The session (and A's proxy) stay.
 
 The workspace pieces (picking one, the ssh destination and options, mosh
 options, which workspace this is) come from `timvisher_ntmux3_remote`,
