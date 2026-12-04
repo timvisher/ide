@@ -78,19 +78,19 @@ case \$(cat '${t_dir}/scenario') in
     say info ntmux3_started started ',"data":{"pid":1}'
     say info ntmux3_worktree_ready 'worktree ready' ''
     say info ntmux3_session_ready ready ',"data":{"session":"org/repo/main","path":""}'
-    exec sleep 60
+    exec sleep 3600
     ;;
   fail)
     say info ntmux3_started started ',"data":{"pid":1}'
     say error ntmux3_failed 'the owner failed' ''
-    sleep 30
+    sleep 3600
     exit 1
     ;;
   early)
     exit 3
     ;;
   *)
-    exec sleep 60
+    exec sleep 3600
     ;;
 esac
 STUB
@@ -117,13 +117,7 @@ start() {
 }
 
 wait_for() {
-  local i
-  for (( i = 0; i < 100; i += 1 ))
-  do
-    eval "$1" && return 0
-    sleep 0.2
-  done
-  return 1
+  timvisher_tests_wait_for 60 eval "$1"
 }
 
 state() {

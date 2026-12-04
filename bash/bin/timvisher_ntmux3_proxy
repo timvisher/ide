@@ -95,11 +95,13 @@ emit() {
   "aictl_${level}" "$@" --doc "$doc" 2> /dev/null
 }
 
+# The state is written last: whatever waits on it then finds the
+# failure already in the log.
 fail() {
   printf '%s\n' "$1" > "${state_file}.reason"
+  emit error --code ntmux3_failed --message "$1"
   printf 'failed\n' > "$state_file"
   tmux set-option -t "$sid" @ntmux3_name failed 2> /dev/null
-  emit error --code ntmux3_failed --message "$1"
 }
 
 state() {
