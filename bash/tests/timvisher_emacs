@@ -989,6 +989,15 @@ cat > "$tmpdir/cleanupbin/lsof" <<FAKE
 "$real_lsof" "\$@" | awk -v keep=" $shell_pid $wedge_pid " '/^p/ { on = index(keep, " " substr(\$0, 2) " ") } on'
 FAKE
 chmod +x "$tmpdir/cleanupbin/lsof" || exit 1
+# The cases that ask only about tvshell list only tvshell: they get a
+# budget that only bounds a hang, and tvwedge, stopped, would make them
+# wait it out (on Linux; macOS refuses it once its backlog is full).
+mkdir -p "$tmpdir/cleanupshell" || exit 1
+cat > "$tmpdir/cleanupshell/lsof" <<FAKE
+#!/usr/bin/env bash
+"$real_lsof" "\$@" | awk -v keep=" $shell_pid " '/^p/ { on = index(keep, " " substr(\$0, 2) " ") } on'
+FAKE
+chmod +x "$tmpdir/cleanupshell/lsof" || exit 1
 
 cleanup_targets() {
   cat > "$tmpdir/cleanupbin/pgrep" <<FAKE
@@ -1003,12 +1012,12 @@ FAKE
 }
 
 cleanup_targets "$shell_pid"
-CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/cleanupbin:$PATH" emacs_tool cleanup --timeout 60
+CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/cleanupshell:$tmpdir/cleanupbin:$PATH" emacs_tool cleanup --timeout 60
 rc=$?
 check 'cleanup: a dry run names the Emacs hosting agent-shells and spares it' \
       eval "(( rc == 0 )) && stderr_has \"Sparing emacsen '$shell_pid': it hosts\" && ! stderr_has 'DRY_RUN: kill $shell_pid'"
 
-CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/cleanupbin:$PATH" emacs_tool cleanup --no-dry-run --timeout 60
+CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/cleanupshell:$tmpdir/cleanupbin:$PATH" emacs_tool cleanup --no-dry-run --timeout 60
 rc=$?
 check 'cleanup --no-dry-run: leaves an Emacs hosting agent-shells alive' \
       eval "(( rc == 0 )) && kill -0 '$shell_pid'"
