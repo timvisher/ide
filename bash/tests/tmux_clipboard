@@ -95,9 +95,9 @@ start_server() {
   then
     local quoted
     printf -v quoted '%q ' "${cmd[@]}"
-    "$real_script" -q -e -c "$quoted" "$capture" </dev/null >/dev/null 2>&1 &
+    "$real_script" -q -f -e -c "$quoted" "$capture" </dev/null >/dev/null 2>&1 &
   else
-    "$real_script" -q "$capture" "${cmd[@]}" </dev/null >/dev/null 2>&1 &
+    "$real_script" -q -t 0 "$capture" "${cmd[@]}" </dev/null >/dev/null 2>&1 &
   fi
   script_pid=$!
   timvisher_tests_wait_for 60 client_attached
@@ -137,8 +137,13 @@ osc52_is() {
   [[ $(osc52s "$1") = "$2" ]]
 }
 
+# A capture that only fills in when script exits would still pass the
+# check after stop_server, so a wait that runs out is a failure of its
+# own rather than just a slow pass.
 wait_for_osc52() {
-  timvisher_tests_wait_for 60 osc52_is "$1" "$2"
+  timvisher_tests_wait_for 60 osc52_is "$1" "$2" && return 0
+  run_test
+  fail "no OSC 52 reached '$1' while tmux ran"
 }
 
 b64() {
@@ -307,7 +312,11 @@ prefix_y_case() {
       timvisher_tests_wait_for 60 pbcopy_got "$text"
       if (( rc == 4 ))
       then
-        timvisher_tests_wait_for 60 capture_has "$capture" 'copy not confirmed'
+        if ! timvisher_tests_wait_for 60 capture_has "$capture" 'copy not confirmed'
+        then
+          run_test
+          fail "no not-confirmed message reached '$capture' while tmux ran"
+        fi
       fi
       timvisher_tests_wait_for 60 copy_done
     fi
