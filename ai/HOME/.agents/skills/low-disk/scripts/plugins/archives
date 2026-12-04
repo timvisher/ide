@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+
+# shellcheck source=/dev/null
+source ~/.functions/logging.bash ||
+  {
+    echo "Unable to source logging functions" >&2
+    exit 1
+  }
+
+[[ -n ${LOW_DISK-} && -x $LOW_DISK ]] ||
+  die 'LOW_DISK is not set; run this plugin through low-disk'
+
+# Matches `timvisher_git worktree gc`, which writes the archives.
+archive_dir=${XDG_DATA_HOME:-${HOME}/.local/share}/timvisher_git/worktree/archives
+
+# An archive mirrors the worktree's path under ~/git, and branch names can
+# hold slashes, so there is no telling where one worktree's archive ends;
+# targets are whole <org>/<repo> directories instead.
+repo_dirs() {
+  local -n __dirs=$1
+  [[ -e $archive_dir ]] || return 0
+  [[ -d $archive_dir && -r $archive_dir && -x $archive_dir ]] ||
+    die "Cannot list '%s'" "$archive_dir"
+  local org repo
+  shopt -s dotglob
+  for org in "$archive_dir"/*
+  do
+    [[ -d $org && ! -L $org ]] || continue
+    [[ -r $org && -x $org ]] || die "Cannot list '%s'" "$org"
+    for repo in "$org"/*
+    do
+      [[ -d $repo && ! -L $repo ]] && __dirs+=("$repo")
+    done
+  done
+  shopt -u dotglob
+}
+
+newest_file_epoch() {
+  find "$1" -type f -print0 2>/dev/null |
+    xargs -0 sh -c 'stat -c %Y -- "$@" 2>/dev/null || stat -f %m -- "$@"' newest 2>/dev/null |
+    sort -n |
+    tail -n 1
+}
+
+measure() {
+  local dirs=() dir newest records=()
+  repo_dirs dirs
+  for dir in "${dirs[@]}"
+  do
+    newest=$(newest_file_epoch "$dir")
+    [[ $newest =~ ^[0-9]+$ ]] || newest=null
+    records+=("$dir" "$newest")
+  done
+  local sizes
+  sizes=$("$LOW_DISK" size "${dirs[@]}") || die 'low-disk size failed'
+  printf '%s' "$sizes" | jq --arg base "${archive_dir}/" '
+    .sizes as $sizes
+    | $ARGS.positional as $r
+    | {targets: ([range(0; $r | length; 2) as $i
+        | ($r[$i] | ltrimstr($base)) as $name
+        | {($name): ($sizes[$r[$i]] + {
+            path: $r[$i],
+            newest: (if $r[$i + 1] == "null" then null else ($r[$i + 1] | tonumber | todate) end)})}]
+      | add // {})}' --args -- "${records[@]}"
+  (( PIPESTATUS[0] == 0 && PIPESTATUS[1] == 0 ))
+}
+
+# Archives hold the workflow files gc rescued from removed worktrees, which
+# may be wanted back, so they go to the Trash rather than being deleted.
+reclaim() {
+  local target path records=()
+  for target in "$@"
+  do
+    path=${archive_dir}/${target}
+    if [[ $target != */* || $target == */*/* || $target == *..* || $target == .* || $target == */.* ]]
+    then
+      records+=("$target" false "expected an <org>/<repo> archive")
+    elif [[ ! -d $path || -L $path ]]
+    then
+      records+=("$target" false "no archive by that name")
+    elif ! command -v trash >/dev/null 2>&1
+    then
+      records+=("$target" false "trash is not installed")
+    elif trash "$path" </dev/null >&2
+    then
+      records+=("$target" true "moved to the Trash")
+    else
+      records+=("$target" false "trash failed")
+    fi
+  done
+  jq -n '
+    $ARGS.positional as $r
+    | {targets: ([range(0; $r | length; 3) as $i
+        | {($r[$i]): {reclaimed: ($r[$i + 1] == "true"), reason: $r[$i + 2]}}] | add // {})}' \
+    --args -- "${records[@]}"
+}
+
+case ${1-} in
+  measure)
+    measure
+    ;;
+  reclaim)
+    shift
+    reclaim "$@"
+    ;;
+  *)
+    die "Usage: archives measure | archives reclaim <org>/<repo>..."
+    ;;
+esac

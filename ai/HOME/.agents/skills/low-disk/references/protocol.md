@@ -112,7 +112,15 @@ filesystem the path is on. An empty path is an error.
 ## What low-disk adds
 
 - `low-disk measure [<plugin>...]` prints
-  `{"plugins": {"<plugin>": <its measure output>}}`.
+  `{"filesystems": {...}, "plugins": {"<plugin>": <its measure output>}}`.
+  `filesystems` is keyed by `device`, for every device a target with a
+  `path` and a `device` is on, and gives that filesystem's mount point,
+  df's name for it, its size and the bytes `available`:
+  `{"16777229": {"mount": "/", "filesystem": "/dev/disk3s1s1", "bytes":
+  994662584320, "available": 417535275008}}`. Targets on different
+  filesystems free space on different filesystems, so match a target's
+  `device` to the filesystem that is short. A plugin's targets should
+  carry the `device` from `low-disk size` for this to work.
 - `low-disk reclaim <plugin>:<target>...` groups targets by plugin, drops
   repeats, calls each plugin's `reclaim` once, and prints the same
   `{"plugins": ...}` shape. An empty plugin name or target is an error.
@@ -122,6 +130,36 @@ filesystem the path is on. An empty path is an error.
 
 Nothing times out: a wedged tmux server or `timvisher_dev_ci` blocks
 `activity`, and with it `measure`.
+
+- `go`: the Go build cache (`build-cache`, `go env GOCACHE`) and module
+  cache (`module-cache`, `go env GOMODCACHE`). Reclaiming runs `go clean
+  -cache` or `go clean -modcache`; both rebuild on demand, the module cache
+  by downloading again. Reports nothing when `go` is not installed.
+
+- `brew`: the Homebrew download cache (`cache`, `brew --cache`).
+  Reclaiming runs `brew cleanup --prune=all -s`, which also removes
+  outdated installed versions. Never auto-updates. Reports nothing when
+  `brew` is not installed.
+
+- `colima`: each Colima profile's VM disk (target: the profile name),
+  measured by what the sparse disk images really allocate under
+  `${COLIMA_HOME:-~/.colima}/_lima`. Reclaiming a running profile runs
+  `docker system prune -af` (docker runtime only) and then `sudo fstrim
+  -av` inside the VM: deleting images frees nothing on the host until the
+  VM's filesystem is trimmed. A stopped profile is refused. Volumes are
+  never pruned. Reports nothing when `colima` is not installed.
+
+- `archives`: the workflow files `timvisher_git worktree gc` saved from
+  removed worktrees, one target per `<org>/<repo>`, with the date of the
+  newest file in each. Reclaiming moves that repo's archive to the Trash
+  rather than deleting it, since these may be wanted back.
+
+- `caches`: timvisher_git's bare trunks, found where
+  `~/.functions/git_trunks.bash` says they live, one target per
+  `<org>/<repo>`, with how many worktrees each serves. Refuses every
+  reclaim, permanently: a trunk can hold the only copy of unpushed
+  commits and stashes, so dropping one or garbage-collecting its objects
+  is a decision a person makes about a named trunk, never low-disk's.
 
 ## Requirements
 

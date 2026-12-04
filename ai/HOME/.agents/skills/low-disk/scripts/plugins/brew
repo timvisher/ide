@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+
+# shellcheck source=/dev/null
+source ~/.functions/logging.bash ||
+  {
+    echo "Unable to source logging functions" >&2
+    exit 1
+  }
+
+[[ -n ${LOW_DISK-} && -x $LOW_DISK ]] ||
+  die 'LOW_DISK is not set; run this plugin through low-disk'
+
+export HOMEBREW_NO_AUTO_UPDATE=1
+
+measure() {
+  if ! command -v brew >/dev/null 2>&1
+  then
+    jq -n '{targets: {}}'
+    return
+  fi
+  local dir sizes
+  dir=$(brew --cache </dev/null) || die 'brew --cache failed'
+  [[ $dir == /* ]] || die "brew --cache printed '%s', not a path" "$dir"
+  sizes=$("$LOW_DISK" size "$dir") || die 'low-disk size failed'
+  printf '%s' "$sizes" | jq --arg d "$dir" '{targets: {cache: (.sizes[$d] + {path: $d})}}'
+}
+
+# `--prune=all -s` empties the download cache, latest versions included,
+# and removes outdated installed versions: everything here is either
+# downloaded again or was already superseded.
+reclaim() {
+  local target records=()
+  for target in "$@"
+  do
+    if [[ $target != cache ]]
+    then
+      records+=("$target" false "unknown target; expected cache")
+    elif ! command -v brew >/dev/null 2>&1
+    then
+      records+=("$target" false "brew is not installed")
+    elif brew cleanup --prune=all -s </dev/null >&2
+    then
+      records+=("$target" true "brew cleanup --prune=all -s")
+    else
+      records+=("$target" false "brew cleanup --prune=all -s failed")
+    fi
+  done
+  jq -n '
+    $ARGS.positional as $r
+    | {targets: ([range(0; $r | length; 3) as $i
+        | {($r[$i]): {reclaimed: ($r[$i + 1] == "true"), reason: $r[$i + 2]}}] | add // {})}' \
+    --args -- "${records[@]}"
+}
+
+case ${1-} in
+  measure)
+    measure
+    ;;
+  reclaim)
+    shift
+    reclaim "$@"
+    ;;
+  *)
+    die "Usage: brew measure | brew reclaim cache"
+    ;;
+esac
