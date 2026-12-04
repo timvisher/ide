@@ -359,6 +359,14 @@ class Fixture(unittest.TestCase):
     def test_error(self):
         raise RuntimeError("boom")
 PY
+cat > "$fcore/python/tests/test_other.py" <<'PY'
+import unittest
+
+
+class Other(unittest.TestCase):
+    def test_pass(self):
+        self.assertTrue(True)
+PY
 printf 'print("PASS: conformance")\n' > "$fcore/python/tests/conformance/run.py"
 printf '__pycache__/\n' > "$fcore/.gitignore"
 
@@ -453,11 +461,14 @@ check 'LaunchAgents/tests suites run on macOS' has_result 'test: ide/LaunchAgent
 check 'a macos-only suite runs on macOS' has_result 'test: ide/bash/tests/macos_declared pass'
 check 'bash/bin/tests/*.bash suites run' has_result 'test: ide/bash/bin/tests/wrapper.bash pass'
 check 'other files in bash/bin/tests are not suites' absent 'notes.txt' "$results"
-check 'python unittest runs as a suite' has_result 'test: ide/python/tests fail'
+check 'a python test module runs as its own suite' has_result 'test: ide/python/tests/test_fixture.py fail'
+check "another module's suite passes on its own" has_result 'test: ide/python/tests/test_other.py pass'
+check 'there is no whole-directory python suite beside the modules' \
+      eval '! grep -qE "^test: ide/python/tests (pass|fail)\$" "$results"'
 check 'python test failures are FAIL: lines' \
-      eval 'grep -q "^test: ide/python/tests FAIL: test_fail" "$results"'
+      eval 'grep -q "^test: ide/python/tests/test_fixture.py FAIL: test_fail" "$results"'
 check 'python test errors are FAIL: lines' \
-      eval 'grep -q "^test: ide/python/tests FAIL: test_error" "$results"'
+      eval 'grep -q "^test: ide/python/tests/test_fixture.py FAIL: test_error" "$results"'
 check 'the python fresh_home test passes' \
       eval '! grep -q "test_fresh" "$results"'
 check 'the conformance runner runs as a suite' \
@@ -571,19 +582,24 @@ check 'only the newest 100 runs are kept' \
 check 'the newest run is among them' \
       test -d "$(sed -n 's/^run: \(.*\) (peak.*/\1/p' "$tmpdir/out")"
 
-mkdir -p "$runs/29991231T000000Z-1"
-printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-  Seq Host Starttime JobRuntime Send Receive Exitval Signal Command \
-  1 : 0 1.0 0 0 0 0 'source state.bash && run_suite 0 ide/bash/tests/pass' \
-  2 : 0 300.0 0 0 0 0 'source state.bash && run_suite 1 system-extensions/bash/tests/overlay_pass' \
-  > "$runs/29991231T000000Z-1/joblog"
+# All 20 of the newest kept runs, so this run's ordering can't be decided
+# by the real, near-equal times of the fixture runs before it.
+for i in {10..29}
+do
+  mkdir -p "$runs/29991231T0000${i}Z-1"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    Seq Host Starttime JobRuntime Send Receive Exitval Signal Command \
+    1 : 0 1.0 0 0 0 0 'source state.bash && run_suite 0 ide/bash/tests/pass' \
+    2 : 0 300.0 0 0 0 0 'source state.bash && run_suite 1 system-extensions/bash/tests/overlay_pass' \
+    > "$runs/29991231T0000${i}Z-1/joblog"
+done
 run_fixture --jobs 1 --suite bash/tests/pass --suite "$fover/bash/tests/overlay_pass"
 kept=$(sed -n 's/^run: \(.*\) (peak load average [0-9.]*)$/\1/p' "$tmpdir/out")
 check 'the suite that took longest in kept runs starts first' \
       eval '[[ $(awk -F"\t" "\$1 == 1 { print \$NF }" "$kept/joblog") == *" system-extensions/bash/tests/overlay_pass" ]]'
 check 'both suites still run and are recorded' \
       eval 'has_result "test: ide/bash/tests/pass pass" && has_result "test: system-extensions/bash/tests/overlay_pass pass"'
-rm -rf -- "$runs/29991231T000000Z-1"
+rm -rf -- "$runs"/29991231T0000*Z-1
 
 suite "$fcore/bash/tests/dirty" <<'SUITE'
 touch dirty-file
@@ -733,8 +749,12 @@ PY
 run_fixture --suite "$fover/python/tests"
 rc=$?
 check 'a python suite whose module setup fails is a failure' \
-      eval '(( rc == 1 )) && has_result "test: system-extensions/python/tests fail"'
+      eval '(( rc == 1 )) && has_result "test: system-extensions/python/tests/test_setup.py fail"'
 rm -f "$fover/python/tests/test_setup.py"
+
+run_fixture --suite "$fcore/python/tests"
+check '--suite python/tests names every test module' \
+      eval 'has_result "test: ide/python/tests/test_fixture.py fail" && has_result "test: ide/python/tests/test_other.py pass"'
 
 echo ""
 echo "Results: $((tests - failures))/${tests} passed"
