@@ -5,6 +5,8 @@
 
 # shellcheck disable=SC1091
 source "$(dirname "$0")/lib/mock_commands.bash" || exit 1
+# shellcheck disable=SC1091
+source "$(dirname "$0")/lib/timvisher_tests.bash" || exit 1
 mock_init || { echo "mock_init failed" >&2; exit 1; }
 mock_command git
 mock_git_toplevel
@@ -391,14 +393,13 @@ fi
 run_test
 mkdir -p "$tmpdir/topics/stop-dolt-src/.beads" || exit 1
 : > "$tmpdir/topics/stop-dolt-src/.beads/beads.db"
-sleep 60 &
+sleep 3600 &
 sleep_pid=$!
 printf '%s' "$sleep_pid" > "$tmpdir/topics/stop-dolt-src/.beads/dolt-server.pid"
 printf '%s' "54321" > "$tmpdir/topics/stop-dolt-src/.beads/dolt-server.port"
 result=$(run_cli mv stop-dolt-src stop-dolt-dst 2>&1)
-sleep 0.2
 if [[ -d "$tmpdir/topics/stop-dolt-dst" ]] &&
-    ! kill -0 "$sleep_pid" 2>/dev/null &&
+    timvisher_tests_wait_for 60 eval '! kill -0 "$sleep_pid" 2>/dev/null' &&
     [[ ! -e "$tmpdir/topics/stop-dolt-dst/.beads/dolt-server.pid" ]] &&
     [[ ! -e "$tmpdir/topics/stop-dolt-dst/.beads/dolt-server.port" ]]
 then

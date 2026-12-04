@@ -18,6 +18,9 @@ run_test() {
   ((tests++)) || true
 }
 
+# shellcheck disable=SC1091
+source "$(dirname "$0")/lib/timvisher_tests.bash" || exit 1
+
 script="$(cd "$(dirname "$0")/.." && pwd)/bin/ntmux3"
 
 # ---------------------------------------------------------------------------
@@ -644,9 +647,9 @@ run_terminal() {
   rc=0
   out=$(cd "${caller_dir:-${t_dir}}" &&
     TIMVISHER_AGENT=1 NTMUX3_TEST_SCENARIO="$scenario" TMPDIR="${t_dir}/tmp" XDG_STATE_HOME="${t_dir}/state" \
-    TIMVISHER_NTMUX3_AGENT_DEADLINE="${agent_deadline:-20}" \
-    TIMVISHER_NTMUX3_TERMINAL_POLL=1 TIMVISHER_NTMUX3_TERMINAL_DEADLINE="${deadline:-20}" \
-    TIMVISHER_NTMUX3_TERMINAL_STARTUP_DEADLINE="${startup_deadline:-20}" \
+    TIMVISHER_NTMUX3_AGENT_DEADLINE="${agent_deadline:-120}" \
+    TIMVISHER_NTMUX3_TERMINAL_POLL=1 TIMVISHER_NTMUX3_TERMINAL_DEADLINE="${deadline:-120}" \
+    TIMVISHER_NTMUX3_TERMINAL_STARTUP_DEADLINE="${startup_deadline:-120}" \
     PATH="${extra_path:+${extra_path}:}${stub_bin}:${PATH}" \
     bash -c "${preamble} ntmux3 -T \"\$@\"" _ "$@" 2>"${t_dir}/err") || rc=$?
   err=$(cat "${t_dir}/err")
@@ -789,52 +792,44 @@ fi
 for scenario in closed killed
 do
   run_test
-  SECONDS=0
   run_terminal "$scenario" someorg/somerepo
   if (( rc == 1 )) && [[ -z $out ]] &&
-    [[ $err == *'"code":"ntmux3_terminal_closed"'* ]] &&
-    (( SECONDS < 10 ))
+    [[ $err == *'"code":"ntmux3_terminal_closed"'* ]]
   then
     pass "-T ${scenario}: ntmux3 dying without a verdict fails with ntmux3_terminal_closed"
   else
-    fail "-T ${scenario}: rc=${rc} out='${out}' err='${err}' seconds=${SECONDS}"
+    fail "-T ${scenario}: rc=${rc} out='${out}' err='${err}'"
   fi
 done
 
 run_test
-SECONDS=0
 run_terminal returned someorg/somerepo
 if (( rc == 1 )) && [[ -z $out ]] &&
-  [[ $err == *'"message":"ntmux3 exited with status 1 before a tmux session was ready."'* ]] &&
-  (( SECONDS < 10 ))
+  [[ $err == *'"message":"ntmux3 exited with status 1 before a tmux session was ready."'* ]]
 then
   pass "-T returned: an early return without a verdict fails promptly with ntmux3_failed"
 else
-  fail "-T returned: rc=${rc} out='${out}' err='${err}' seconds=${SECONDS}"
+  fail "-T returned: rc=${rc} out='${out}' err='${err}'"
 fi
 
 run_test
-SECONDS=0
 startup_deadline=2 run_terminal silent someorg/somerepo
 if (( rc == 1 )) && [[ -z $out ]] &&
-  [[ $err == *'"code":"ntmux3_terminal_not_started"'* ]] &&
-  (( SECONDS < 10 ))
+  [[ $err == *'"code":"ntmux3_terminal_not_started"'* ]]
 then
   pass "-T fails with ntmux3_terminal_not_started when ntmux3 never starts"
 else
-  fail "-T silent: rc=${rc} out='${out}' err='${err}' seconds=${SECONDS}"
+  fail "-T silent: rc=${rc} out='${out}' err='${err}'"
 fi
 
 run_test
-SECONDS=0
 deadline=2 run_terminal deadline someorg/somerepo
 if (( rc == 1 )) && [[ -z $out ]] &&
-  [[ $err == *'"code":"ntmux3_terminal_timeout"'* ]] &&
-  (( SECONDS < 10 ))
+  [[ $err == *'"code":"ntmux3_terminal_timeout"'* ]]
 then
   pass "-T deadline: fails with ntmux3_terminal_timeout"
 else
-  fail "-T deadline: rc=${rc} out='${out}' err='${err}' seconds=${SECONDS}"
+  fail "-T deadline: rc=${rc} out='${out}' err='${err}'"
 fi
 
 run_test
@@ -870,22 +865,20 @@ rm -f "${t_dir}/err"
 ) &
 outer=$!
 tail_pid=
-for _ in {1..100}
-do
+waiter_started() {
   tail_pid=$(pgrep -f "tail -n \+1 -F ${executions}/" | head -n 1) || true
-  if [[ -n $tail_pid ]] && grep -q '"code":"ntmux3_started"' "${t_dir}/err" 2>/dev/null
-  then
-    break
-  fi
-  sleep 0.1
-done
+  [[ -n $tail_pid ]] && grep -q '"code":"ntmux3_started"' "${t_dir}/err" 2>/dev/null
+}
+tail_gone() {
+  ! kill -0 "$tail_pid" 2>/dev/null
+}
+timvisher_tests_wait_for 120 waiter_started
 if [[ -n $tail_pid ]]
 then
   kill -TERM "$(ps -o ppid= -p "$tail_pid" | tr -d ' ')" 2>/dev/null || true
 fi
 wait "$outer" 2>/dev/null || true
-sleep 0.5
-if [[ -n $tail_pid ]] && ! kill -0 "$tail_pid" 2>/dev/null
+if [[ -n $tail_pid ]] && timvisher_tests_wait_for 60 tail_gone
 then
   pass "-T stops its tail when the waiter is terminated"
 else

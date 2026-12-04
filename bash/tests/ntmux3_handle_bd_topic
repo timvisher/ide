@@ -153,10 +153,9 @@ topic_dir="${tmpdir}/topics/preserve"
 mkdir -p "${topic_dir}/.beads"
 target_file="${topic_dir}/todo.org"
 printf 'existing content\n' > "$target_file"
+touch -t 200001010000 "$target_file"
 sentinel="${tmpdir}/preserve.sentinel"
-: > "$sentinel"
-# Sleep briefly so a subsequent touch would land with a later mtime.
-sleep 1
+touch -t 200001010001 "$sentinel"
 run_case "ntmux3__handle_bd_topic '${topic_dir}' 'preserve' '${target_file}'" >/dev/null
 content_after=$(cat "$target_file")
 if [[ $content_after == 'existing content' ]] && [[ ! $target_file -nt $sentinel ]]

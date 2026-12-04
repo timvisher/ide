@@ -40,12 +40,12 @@ class InterruptTest(unittest.TestCase):
                                 cwd=self.tmp, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
         self.addCleanup(proc.kill)
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 60
         while not self.started.exists():
             self.assertLess(time.monotonic(), deadline, "fake gh never started")
             time.sleep(0.05)
         proc.send_signal(signal.SIGINT)
-        out, err = proc.communicate(timeout=10)
+        out, err = proc.communicate(timeout=60)
         self.assertEqual((-signal.SIGINT, ""), (proc.returncode, out))
         self.assertNotIn("Traceback", err)
         self.assertIn("timvisher_gh_interrupted", err)

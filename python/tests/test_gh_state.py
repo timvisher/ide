@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import unittest
 import unittest.mock
@@ -17,11 +18,13 @@ from timvisher.testing import fresh_home
 V2 = state.MIGRATIONS + (("ALTER TABLE objects ADD COLUMN extra TEXT",),)
 
 HOLD_LOCK = textwrap.dedent("""
-    import sqlite3, sys, time
+    import sqlite3, sys
     db = sqlite3.connect(sys.argv[1], isolation_level=None)
     db.execute("BEGIN IMMEDIATE")
+    for statement in sys.argv[2:]:
+        db.execute(statement)
     print("locked", flush=True)
-    time.sleep(float(sys.argv[2]))
+    sys.stdin.read()
     db.execute("COMMIT")
 """)
 
@@ -51,11 +54,12 @@ class StateTest(unittest.TestCase):
     def backups(self):
         return sorted(p.name for p in self.path.parent.glob("state.sqlite3.v*.bak"))
 
-    def hold_lock(self, seconds):
-        holder = subprocess.Popen([sys.executable, "-c", HOLD_LOCK, str(self.path), str(seconds)],
-                                  stdout=subprocess.PIPE, text=True)
+    def hold_lock(self, *statements):
+        holder = subprocess.Popen([sys.executable, "-c", HOLD_LOCK, str(self.path), *statements],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.addCleanup(holder.stdout.close)
-        self.addCleanup(holder.wait)
+        self.addCleanup(holder.wait, 60)
+        self.addCleanup(holder.stdin.close)
         self.assertEqual("locked\n", holder.stdout.readline())
         return holder
 
@@ -128,7 +132,7 @@ class StateTest(unittest.TestCase):
 
     def test_a_writer_that_outlasts_the_busy_timeout_is_a_clear_error(self):
         opened = self.open(busy_timeout=0.3)
-        self.hold_lock(3)
+        self.hold_lock()
         start = time.monotonic()
 
         def write():
@@ -141,13 +145,17 @@ class StateTest(unittest.TestCase):
         self.assertTrue(any("rerun" in s for s in instruction["suggestions"]))
 
     def test_a_second_writer_waits_for_the_first(self):
-        opened = self.open()
-        self.hold_lock(0.5)
+        opened = self.open(busy_timeout=60)
+        holder = self.hold_lock("INSERT INTO context (worktree) VALUES ('/first')")
+        release = threading.Timer(0.5, holder.stdin.close)
+        self.addCleanup(release.cancel)
         start = time.monotonic()
+        release.start()
         with opened.write() as db:
             db.execute("INSERT INTO context (worktree) VALUES ('/w')")
-        self.assertLessEqual(0.4, time.monotonic() - start)
-        self.assertEqual([("/w",)], opened.db.execute("SELECT worktree FROM context").fetchall())
+        self.assertLessEqual(0.5, time.monotonic() - start)
+        self.assertEqual([("/first",), ("/w",)],
+                         opened.db.execute("SELECT worktree FROM context ORDER BY rowid").fetchall())
 
     def test_concurrent_first_opens_migrate_once(self):
         script = "from timvisher.gh import state; state.open_state().close()"

@@ -24,6 +24,7 @@ script="$core/bash/bin/timvisher_tests"
 # this suite's PATH.
 # shellcheck disable=SC1091
 source "$(dirname "$0")/lib/mock_commands.bash" || exit 1
+source "$(dirname "$0")/lib/timvisher_tests.bash" || exit 1
 real_git=$(mock_real git) || { echo 'no real git on the base PATH' >&2; exit 1; }
 
 tmpdir=''
@@ -426,7 +427,7 @@ check 'links installed into the template resolve in each suite HOME' \
 check 'a suite leaving a background child passes' \
       has_result 'test: ide/bash/tests/background pass'
 check 'the background child is killed with its suite' \
-      eval '! kill -0 "$(< "$tmpdir/background.pid")" 2>/dev/null'
+      timvisher_tests_wait_for 60 eval '! kill -0 "$(< "$tmpdir/background.pid")" 2>/dev/null'
 check 'suites that write to HOME each get their own' \
       eval 'has_result "test: ide/bash/tests/home_a pass" && has_result "test: ide/bash/tests/home_b pass"'
 check 'a suite HOME is not the caller HOME' \
@@ -691,16 +692,13 @@ rm -f "$tmpdir/linger.pid"
     "$script" --overlay "$fover" --timeout 60 --suite bash/tests/linger </dev/null >/dev/null 2>&1
 ) &
 runner_pid=$!
-for _ in {1..100}
-do
-  [[ -s $tmpdir/linger.pid ]] && break
-  sleep 0.1
-done
+check 'the lingering suite starts' timvisher_tests_wait_for 120 test -s "$tmpdir/linger.pid"
 kill -TERM "$runner_pid"
 wait "$runner_pid"
-check 'a cancelled run stops its suites' eval '! kill -0 "$(< "$tmpdir/linger.pid")" 2>/dev/null'
+check 'a cancelled run stops its suites' \
+      timvisher_tests_wait_for 60 eval '! kill -0 "$(< "$tmpdir/linger.pid")" 2>/dev/null'
 check 'a cancelled run leaves no parallel behind' \
-      eval '! pgrep -f "parallel.*linger" >/dev/null'
+      timvisher_tests_wait_for 60 eval '! pgrep -f "parallel.*linger" >/dev/null'
 check 'a cancelled run removes its run directory' \
       test -z "$(/usr/bin/find "$tmpdir/runtmp" -mindepth 1 -maxdepth 1)"
 rm -f "$fcore/bash/tests/linger"

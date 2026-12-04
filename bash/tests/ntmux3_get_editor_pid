@@ -7,6 +7,7 @@
 
 # shellcheck disable=SC1091
 source "$(dirname "$0")/lib/mock_commands.bash" || exit 1
+source "$(dirname "$0")/lib/timvisher_tests.bash" || exit 1
 mock_init || { echo "mock_init failed" >&2; exit 1; }
 mock_command git
 mock_git_toplevel
@@ -67,13 +68,11 @@ do
 done
 tmux new-session -d -s no-editor -n other bash || exit 1
 
-emacs_pid=
-SECONDS=0
-until [[ -n $emacs_pid ]] || (( 20 < SECONDS ))
-do
-  sleep 0.2
+editor_emacs_started() {
   emacs_pid=$(pgrep -P "$(tmux list-panes -t '=testorg/testrepo/v1_2:editor' -F '#{pane_pid}')" emacs)
-done
+}
+emacs_pid=
+timvisher_tests_wait_for 120 editor_emacs_started
 
 get_editor_pid() {
   TIMVISHER_AGENT=1 bash -c 'source ~/.functions/logging.bash && source ~/.functions/aictl.bash && source "$1" && shift && ntmux3 get-editor-pid "$@"' \

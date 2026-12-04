@@ -64,7 +64,7 @@ then
 fi
 cat > "${pbcopy_bin}/pbcopy" <<STUB
 #!/bin/sh
-cat > '${pbcopy_out}'
+cat > '${pbcopy_out}.tmp' && mv '${pbcopy_out}.tmp' '${pbcopy_out}'
 exit "\${PBCOPY_RC:-0}"
 STUB
 chmod +x "${pbcopy_bin}/pbcopy"
@@ -85,7 +85,7 @@ native=1
 # exists.
 # shellcheck disable=SC2329
 start_server() {
-  local capture=$1 bin=$2 pane_cmd=$3 i
+  local capture=$1 bin=$2 pane_cmd=$3
   local -a cmd=(
     env -u TMUX "TMUX_TMPDIR=${t_dir}" "PATH=${bin}:/bin" TERM=xterm-256color
     "TIMVISHER_NATIVE_CLIPBOARD=${native}" ${server_env[@]+"${server_env[@]}"}
@@ -95,28 +95,55 @@ start_server() {
   then
     local quoted
     printf -v quoted '%q ' "${cmd[@]}"
-    "$real_script" -q -e -c "$quoted" "$capture" </dev/null >/dev/null 2>&1 &
+    "$real_script" -q -f -e -c "$quoted" "$capture" </dev/null >/dev/null 2>&1 &
   else
-    "$real_script" -q "$capture" "${cmd[@]}" </dev/null >/dev/null 2>&1 &
+    "$real_script" -q -t 0 "$capture" "${cmd[@]}" </dev/null >/dev/null 2>&1 &
   fi
   script_pid=$!
-  for (( i = 0; i < 50; i += 1 ))
-  do
-    client=$(t list-clients -F '#{client_name}' 2>/dev/null)
-    [[ -n $client ]] && return 0
-    sleep 0.1
-  done
-  return 1
+  timvisher_tests_wait_for 60 client_attached
+}
+
+client_attached() {
+  client=$(t list-clients -F '#{client_name}' 2>/dev/null)
+  [[ -n $client ]]
 }
 
 stop_server() {
-  sleep 0.5
   t kill-server 2>/dev/null
   wait "$script_pid" 2>/dev/null
 }
 
 osc52s() {
   grep -a -o $'\e\\]52;[^\a]*\a' "$1" | cat -v
+}
+
+pbcopy_got() {
+  [[ $(cat "$pbcopy_out" 2>/dev/null) = "$1" ]]
+}
+
+pbcopy_has() {
+  grep -q -- "$1" "$pbcopy_out" 2>/dev/null
+}
+
+copy_done() {
+  ! pgrep -f "${nn_home}/bin/timvisher_clipboard_copy" >/dev/null
+}
+
+capture_has() {
+  grep -aqF -- "$2" "$1"
+}
+
+osc52_is() {
+  [[ $(osc52s "$1") = "$2" ]]
+}
+
+# A capture that only fills in when script exits would still pass the
+# check after stop_server, so a wait that runs out is a failure of its
+# own rather than just a slow pass.
+wait_for_osc52() {
+  timvisher_tests_wait_for 60 osc52_is "$1" "$2" && return 0
+  run_test
+  fail "no OSC 52 reached '$1' while tmux ran"
 }
 
 b64() {
@@ -161,9 +188,10 @@ CONF
 
 text=tmux-clipboard-set-buffer
 capture="${t_dir}/set-buffer"
-if timvisher_tests_with_home "$plain_home" start_server "$capture" "$no_pbcopy_bin" 'sleep 30'
+if timvisher_tests_with_home "$plain_home" start_server "$capture" "$no_pbcopy_bin" 'sleep 3600'
 then
   t set-buffer -w "$text"
+  wait_for_osc52 "$capture" "^[]52;c;$(b64 "$text")^G"
   stop_server
   check_osc52 "a tmux copy reaches the outer terminal as OSC 52 selection c" \
     "$capture" "^[]52;c;$(b64 "$text")^G"
@@ -176,8 +204,9 @@ fi
 text=tmux-clipboard-primary
 capture="${t_dir}/pane-primary"
 if timvisher_tests_with_home "$plain_home" start_server "$capture" "$no_pbcopy_bin" \
-  "printf '\\033]52;p;$(b64 "$text")\\a'; sleep 30"
+  "printf '\\033]52;p;$(b64 "$text")\\a'; sleep 3600"
 then
+  wait_for_osc52 "$capture" "^[]52;c;$(b64 "$text")^G"
   stop_server
   check_osc52 "a pane's OSC 52 passes through tmux, as selection c" \
     "$capture" "^[]52;c;$(b64 "$text")^G"
@@ -189,10 +218,11 @@ fi
 
 text=tmux-clipboard-prefix-y-pbcopy
 capture="${t_dir}/prefix-y-pbcopy"
-if timvisher_tests_with_home "$plain_home" start_server "$capture" "$pbcopy_bin" 'sleep 30'
+if timvisher_tests_with_home "$plain_home" start_server "$capture" "$pbcopy_bin" 'sleep 3600'
 then
   t set-buffer "$text"
   t send-keys -K -c "$client" C-] y
+  timvisher_tests_wait_for 60 pbcopy_got "$text"
   stop_server
   check_osc52 "C-] y with pbcopy sends no OSC 52" "$capture" ''
   run_test
@@ -209,7 +239,7 @@ else
 fi
 
 capture="${t_dir}/overlay"
-if timvisher_tests_with_home "$overlay_home" start_server "$capture" "$no_pbcopy_bin" 'sleep 30'
+if timvisher_tests_with_home "$overlay_home" start_server "$capture" "$no_pbcopy_bin" 'sleep 3600'
 then
   got="$(t show -gv @tmux_clipboard_overlay 2>/dev/null) $(t show -gv set-clipboard)"
   stop_server
@@ -236,27 +266,24 @@ then
   exit 1
 fi
 
-# shellcheck disable=SC2329
-pbcopy_got() {
-  [[ $(cat "$pbcopy_out" 2>/dev/null) = "$1" ]]
-}
 
 text=tmux-clipboard-nn-copy-mode
 capture="${t_dir}/nn-copy-mode"
 rm -f -- "$pbcopy_out"
 if timvisher_tests_with_home "$nn_home" start_server "$capture" "${pbcopy_bin}:/usr/bin" \
-  "printf '%s\\n' '${text}'; sleep 30"
+  "printf '%s\\n' '${text}'; sleep 3600"
 then
   t copy-mode
   t send-keys -X history-top
   t send-keys -X begin-selection
   t send-keys -X end-of-line
   t send-keys -X copy-pipe-and-cancel
-  sleep 0.5
+  timvisher_tests_wait_for 60 pbcopy_has "$text"
+  timvisher_tests_wait_for 60 copy_done
   stop_server
   check_osc52 "no native clipboard: a copy-mode copy that pbcopy takes sends no OSC 52" "$capture" ''
   run_test
-  if grep -q -- "$text" "$pbcopy_out" 2>/dev/null
+  if pbcopy_has "$text"
   then
     pass "no native clipboard: a copy-mode copy goes to pbcopy"
   else
@@ -274,11 +301,25 @@ prefix_y_case() {
   capture="${t_dir}/nn-${name}"
   rm -f -- "$pbcopy_out"
   server_env=("PBCOPY_RC=${rc}")
-  if timvisher_tests_with_home "$nn_home" start_server "$capture" "$bin" 'sleep 30'
+  if timvisher_tests_with_home "$nn_home" start_server "$capture" "$bin" 'sleep 3600'
   then
     t set-buffer "$text"
     t send-keys -K -c "$client" C-] y
-    sleep 1
+    if [[ $want = osc52 ]]
+    then
+      wait_for_osc52 "$capture" "^[]52;c;$(b64 "$text")^G"
+    else
+      timvisher_tests_wait_for 60 pbcopy_got "$text"
+      if (( rc == 4 ))
+      then
+        if ! timvisher_tests_wait_for 60 capture_has "$capture" 'copy not confirmed'
+        then
+          run_test
+          fail "no not-confirmed message reached '$capture' while tmux ran"
+        fi
+      fi
+      timvisher_tests_wait_for 60 copy_done
+    fi
     stop_server
     if [[ $want = osc52 ]]
     then
@@ -305,8 +346,9 @@ prefix_y_case no-pbcopy "${no_pbcopy_bin}" 0 osc52
 text=tmux-clipboard-nn-pane
 capture="${t_dir}/nn-pane"
 if timvisher_tests_with_home "$nn_home" start_server "$capture" "$no_pbcopy_bin" \
-  "printf '\\033]52;c;$(b64 "${text}-raw")\\a\\033Ptmux;\\033\\033]52;c;$(b64 "$text")\\a\\033\\\\'; sleep 30"
+  "printf '\\033]52;c;$(b64 "${text}-raw")\\a\\033Ptmux;\\033\\033]52;c;$(b64 "$text")\\a\\033\\\\'; sleep 3600"
 then
+  wait_for_osc52 "$capture" "^[]52;c;$(b64 "$text")^G"
   stop_server
   check_osc52 "no native clipboard: only a pane's passthrough OSC 52 reaches the terminal" \
     "$capture" "^[]52;c;$(b64 "$text")^G"

@@ -31,3 +31,15 @@ timvisher_tests_with_home() {
     TIMVISHER_GIT_HOME=$home/git \
     "$@"
 }
+
+# <seconds> only bounds a hang, so make it generous: a test asserts
+# what happened, never how soon.
+timvisher_tests_wait_for() {
+  local seconds=$1 start=$SECONDS
+  shift
+  until "$@"
+  do
+    (( SECONDS - start < seconds )) || return 1
+    sleep 0.1
+  done
+}

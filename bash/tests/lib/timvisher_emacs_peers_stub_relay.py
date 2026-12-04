@@ -24,7 +24,8 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         conn, _ = s.accept()
         with conn:
             if read("mode", "normal") == "silent":
-                time.sleep(7)
+                while read("mode", "normal") == "silent":
+                    time.sleep(0.05)
                 continue
             buf = bytearray()
             while chunk := conn.recv(65536):

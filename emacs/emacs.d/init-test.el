@@ -484,7 +484,7 @@ starts is deleted afterwards."
                                     "-s" (expand-file-name server-name
                                                            server-socket-dir)
                                     "--eval" "(* 6 7)")))
-            (deadline (+ (float-time) 10)))
+            (deadline (+ (float-time) 60)))
         (while (and (process-live-p client) (< (float-time) deadline))
           (accept-process-output nil 0.1))
         (should (equal "42\n" (buffer-string)))))))

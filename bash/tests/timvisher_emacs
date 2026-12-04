@@ -17,6 +17,9 @@ check() {
   fi
 }
 
+# shellcheck disable=SC1091
+source "$(dirname "$0")/lib/timvisher_tests.bash" || exit 1
+
 script="$(cd "$(dirname "$0")/.." && pwd -P)/bin/timvisher_emacs"
 
 tmpdir=
@@ -69,12 +72,18 @@ start_emacs() {
   emacs_pids+=("$started_pid")
   if [[ -n $name ]]
   then
-    SECONDS=0
-    until [[ -S $socket_dir/$name ]] || (( 20 < SECONDS ))
-    do
-      sleep 0.1
-    done
+    timvisher_tests_wait_for 120 test -S "$socket_dir/$name"
   fi
+}
+
+fill_backlog() {
+  local name=$1 i
+  for (( i = 0; i < 64; i += 1 ))
+  do
+    emacsclient -s "$socket_dir/$name" -w 1 --eval '(emacs-pid)' > /dev/null 2> "$tmpdir/backlog-err"
+    grep -qi 'connection refused' "$tmpdir/backlog-err" && return 0
+  done
+  return 1
 }
 
 idle='(while t (accept-process-output nil 1))'
@@ -162,7 +171,7 @@ rc=$?
 check 'server socket without a pid: usage on stderr, exit 2' \
       eval "(( rc == 2 )) && stdout_empty && grep -q 'server socket <pid>' '$tmpdir/stderr'"
 
-emacs_tool server eval "$served_pid" '(* 6 7)'
+emacs_tool server eval --timeout 60 "$served_pid" '(* 6 7)'
 rc=$?
 check "server eval: prints the expression's value" \
       eval "(( rc == 0 )) && [[ \$(cat '$tmpdir/stdout') == 42 ]]"
@@ -337,11 +346,7 @@ start_emacs tvshell "(progn
     (insert (number-to-string (process-id (start-process \"child\" nil \"sleep\" \"300\")))))
   $idle)"
 shell_pid=$started_pid
-SECONDS=0
-until [[ -s $tmpdir/child-pid ]] || (( 20 < SECONDS ))
-do
-  sleep 0.1
-done
+timvisher_tests_wait_for 120 test -s "$tmpdir/child-pid"
 child_pid=$(< "$tmpdir/child-pid")
 other_pids+=("$child_pid")
 
@@ -368,9 +373,20 @@ printf '{"pid": %s, "sessionId": "abcd3333-0000", "name": "tvdup-2b", "messaging
 
 real_lsof=$(command -v lsof)
 mkdir -p "$tmpdir/onlyours" || exit 1
+# Calls through onlyours must hear from tvserved and tvshell, so they
+# get a budget that only bounds a hang. tvbusy's socket is reported at a
+# path nothing listens on, so its probe is refused at once on macOS and
+# Linux alike rather than waiting that budget out; a full backlog does
+# the same only on macOS.
+refusing_sock=$socket_dir/tvbusy-refusing
+python3 -I -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$refusing_sock" || exit 1
 cat > "$tmpdir/onlyours/lsof" <<FAKE
 #!/usr/bin/env bash
-"$real_lsof" "\$@" | awk -v keep=" $served_pid $busy_pid $shell_pid " '/^p/ { on = index(keep, " " substr(\$0, 2) " ") } on'
+"$real_lsof" "\$@" | awk -v keep=" $served_pid $busy_pid $shell_pid " -v busy="$busy_pid" \\
+  -v from="n$socket_dir/tvbusy" -v to="n$refusing_sock" '
+  /^p/ { on = index(keep, " " substr(\$0, 2) " "); pid = substr(\$0, 2) }
+  on && pid == busy && (\$0 == from || index(\$0, from " ") == 1) { \$0 = to substr(\$0, length(from) + 1) }
+  on'
 FAKE
 chmod +x "$tmpdir/onlyours/lsof" || exit 1
 
@@ -412,7 +428,7 @@ printf 'From the test agent (session t)\n\nhello "there"\n\n' > "$tmpdir/message
 expected_insert='insert "From the test agent (session t)
 
 hello \"there\""'
-CLAUDE_CONFIG_DIR=$tmpdir/claude emacs_tool agent-shell send abcd1111-0000 "$tmpdir/message"
+CLAUDE_CONFIG_DIR=$tmpdir/claude emacs_tool agent-shell send --timeout 60 abcd1111-0000 "$tmpdir/message"
 rc=$?
 check 'agent-shell send, idle shell: submits the trimmed file and prints submitted' \
       eval "(( rc == 0 )) && [[ \$(cat '$tmpdir/stdout') == submitted ]] && [[ \$(cat '$send_log') == '$expected_insert' ]]"
@@ -421,7 +437,7 @@ check 'agent-shell send: reports on stderr which Emacs it resolved to, leaving s
 
 touch "$busy_flag"
 : > "$send_log"
-(cd "$tmpdir" && CLAUDE_CONFIG_DIR=$tmpdir/claude emacs_tool agent-shell send tvshell-1a message)
+(cd "$tmpdir" && CLAUDE_CONFIG_DIR=$tmpdir/claude emacs_tool agent-shell send --timeout 60 tvshell-1a message)
 rc=$?
 check 'agent-shell send, busy shell: queues it, taking a session name and a relative path, and prints queued' \
       eval "(( rc == 0 )) && [[ \$(cat '$tmpdir/stdout') == queued ]] && grep -q '^enqueue ' '$send_log'"
@@ -429,13 +445,13 @@ rm -f -- "$busy_flag"
 
 for ref in tvdead-4d "$noname_ref"
 do
-  CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/reachable:$PATH" emacs_tool agent-shell get-server --timeout 3 "$ref"
+  CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/reachable:$PATH" emacs_tool agent-shell get-server --timeout 60 "$ref"
   rc=$?
   check "agent-shell get-server: '$ref' (a dead agent process, or a file with no name) finds its shell by scan when every server answers" \
         eval "(( rc == 0 )) && [[ \$(field '[.session_id, .pid, .found_by] | @tsv') == 'abcd1111-0000	$shell_pid	scan' ]]"
 done
 
-CLAUDE_CONFIG_DIR=$tmpdir/claude-empty PATH="$tmpdir/reachable:$PATH" emacs_tool agent-shell get-server --timeout 3 abcd1111-0000
+CLAUDE_CONFIG_DIR=$tmpdir/claude-empty PATH="$tmpdir/reachable:$PATH" emacs_tool agent-shell get-server --timeout 60 abcd1111-0000
 rc=$?
 check 'agent-shell get-server, no session file: scans servers once send has loaded the helper' \
       eval "(( rc == 0 )) && [[ \$(field '[.pid, .found_by] | @tsv') == '$shell_pid	scan' ]]"
@@ -443,17 +459,14 @@ check 'agent-shell get-server, no session file: scans servers once send has load
 # A shell found by scan while another Emacs stayed silent is the shape a
 # handed-off session makes: one live shell, one stale, telling apart only
 # by which Emacs holds it. Settling on whichever answered is the bug.
-CLAUDE_CONFIG_DIR=$tmpdir/claude-empty PATH="$tmpdir/onlyours:$PATH" emacs_tool agent-shell get-server --timeout 1 abcd1111-0000
+CLAUDE_CONFIG_DIR=$tmpdir/claude-empty PATH="$tmpdir/onlyours:$PATH" emacs_tool agent-shell get-server --timeout 60 abcd1111-0000
 rc=$?
 check 'agent-shell get-server, a match plus an Emacs that could not be asked: refuses rather than settling' \
       eval '(( rc == 1 )) && stdout_empty && stderr_has "\"code\":\"timvisher_emacs_session_scan_ambiguous\""'
 check 'agent-shell get-server, scan ambiguous: names the Emacs that matched and the one that stayed silent' \
       eval "stderr_has 'Emacs $shell_pid has one' && stderr_has '$busy_pid'"
 
-# send resolves with the probe budget, not its --timeout, so against an
-# Emacs that never answers this case would wait the whole default.
-CLAUDE_CONFIG_DIR=$tmpdir/claude-empty PATH="$tmpdir/onlyours:$PATH" TIMVISHER_EMACS_PROBE_TIMEOUT=2 \
-  emacs_tool agent-shell send --timeout 1 abcd1111-0000 "$tmpdir/message"
+CLAUDE_CONFIG_DIR=$tmpdir/claude-empty PATH="$tmpdir/onlyours:$PATH" emacs_tool agent-shell send --timeout 60 abcd1111-0000 "$tmpdir/message"
 rc=$?
 check 'agent-shell send, a match plus an Emacs that could not be asked: delivers nothing and says why' \
       eval '(( rc == 1 )) && stdout_empty && stderr_has "\"code\":\"timvisher_emacs_session_scan_ambiguous\""'
@@ -467,29 +480,29 @@ other_pids+=("$stale_child")
 printf '{"pid": %s, "sessionId": "abcd1111-0000", "name": "tvstalehost-8s", "messagingSocketPath": "/tmp/stale-host.sock"}\n' \
        "$stale_child" > "$tmpdir/claude/sessions/$stale_child.json"
 
-CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/reachable:$PATH" emacs_tool agent-shell get-server --timeout 3 tvstalehost-8s
+CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/reachable:$PATH" emacs_tool agent-shell get-server --timeout 60 tvstalehost-8s
 rc=$?
 check "agent-shell get-server: a process pointing at an Emacs that does not hold the shell is not taken at its word" \
       eval "(( rc == 0 )) && [[ \$(field '[.pid, .found_by] | @tsv') == '$shell_pid	scan' ]]"
 
-CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/reachable:$PATH" emacs_tool agent-shell send --emacs "$shell_pid" tvstalehost-8s "$tmpdir/message"
+CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/reachable:$PATH" emacs_tool agent-shell send --timeout 60 --emacs "$shell_pid" tvstalehost-8s "$tmpdir/message"
 rc=$?
 check 'agent-shell send --emacs: names the host outright, skipping resolution, and says it was directed' \
       eval "(( rc == 0 )) && [[ \$(cat '$tmpdir/stdout') == submitted ]] && stderr_has 'in Emacs $shell_pid' && stderr_has 'resolved by directed'"
 
 rm -f -- "$tmpdir/claude/sessions/$stale_child.json"
 
-CLAUDE_CONFIG_DIR=$tmpdir/claude-empty PATH="$tmpdir/reachable:$PATH" emacs_tool agent-shell get-server --timeout 3 nosuch-0000
+CLAUDE_CONFIG_DIR=$tmpdir/claude-empty PATH="$tmpdir/reachable:$PATH" emacs_tool agent-shell get-server --timeout 60 nosuch-0000
 rc=$?
 check 'agent-shell get-server, every server answering: a session no server hosts is timvisher_emacs_no_such_session' \
       eval '(( rc == 1 )) && stdout_empty && stderr_has "\"code\":\"timvisher_emacs_no_such_session\""'
 
-CLAUDE_CONFIG_DIR=$tmpdir/claude-empty PATH="$tmpdir/onlyours:$PATH" emacs_tool agent-shell get-server --timeout 1 nosuch-0000
+CLAUDE_CONFIG_DIR=$tmpdir/claude-empty PATH="$tmpdir/onlyours:$PATH" emacs_tool agent-shell get-server --timeout 60 nosuch-0000
 rc=$?
 check 'agent-shell get-server, a busy Emacs in the scan: the answer is unknown, not no_such_session' \
       eval '(( rc == 1 )) && stdout_empty && stderr_has "\"code\":\"timvisher_emacs_session_scan_unreachable\"" && ! stderr_has "timvisher_emacs_no_such_session"'
 check 'agent-shell get-server, a busy Emacs in the scan: the error names the Emacs, why, and the budget' \
-      eval "grep -qE 'Emacs $busy_pid \((timeout|refused)\)' '$tmpdir/stderr' && stderr_has 'could not be probed within 1s'"
+      eval "grep -qE 'Emacs $busy_pid \((timeout|refused)\)' '$tmpdir/stderr' && stderr_has 'could not be probed within 60s'"
 
 CLAUDE_CONFIG_DIR=$tmpdir/claude emacs_tool agent-shell get-server --timeout soon abcd1111-0000
 rc=$?
@@ -523,7 +536,7 @@ check 'agent-shell send, unknown session: exits 1 with timvisher_emacs_no_such_s
 
 emacsclient -s "$socket_dir/tvshell" --eval '(with-current-buffer "shell-sess-1" (goto-char (point-max)) (insert "half typed"))' > /dev/null
 : > "$send_log"
-CLAUDE_CONFIG_DIR=$tmpdir/claude emacs_tool agent-shell send tvshell-1a "$tmpdir/message"
+CLAUDE_CONFIG_DIR=$tmpdir/claude emacs_tool agent-shell send --timeout 60 tvshell-1a "$tmpdir/message"
 rc=$?
 check 'agent-shell send, idle shell with half-typed input: queues it and leaves the input alone' \
       eval "(( rc == 0 )) && [[ \$(cat '$tmpdir/stdout') == queued ]] && grep -q '^enqueue ' '$send_log' && ! grep -q '^insert ' '$send_log' && [[ \$(emacsclient -s '$socket_dir/tvshell' --eval '(with-current-buffer \"shell-sess-1\" (buffer-string))') == '\"Claude> half typed\"' ]]"
@@ -646,16 +659,16 @@ rc=$?
 check 'agent-shell start without --emacs: usage on stderr, exit 2' \
       eval '(( rc == 2 )) && stdout_empty'
 
-CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/onlyours:$PATH" emacs_tool agent-shell ls --timeout 4
+CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/onlyours:$PATH" emacs_tool agent-shell ls --timeout 60
 rc=$?
 check 'agent-shell ls, an Emacs unreachable: exits 3 and still lists every shell it reached, as JSON joined with its session file' \
       eval "(( rc == 3 )) && [[ \$(field '.sessions[] | select(.buffer == \"shell-sess-1\") | [.name, .ref, .session_id, .agent, .status, .pending_prompts, .emacs_pid] | @tsv') == 'tvshell-1a	$shell_ref	abcd1111-0000	claude-code	ready	2	$shell_pid' ]] && [[ \$(field '.sessions[] | select(.buffer == \"shell-new\") | .name') == tvnew-3c ]]"
 check 'agent-shell ls: an Emacs that does not answer is listed as unreachable, with the budget it was given' \
-      eval "[[ \$(field '.unreachable[] | [(.pid | tostring), (.timeout_seconds | tostring)] | join(\" \")') == '$busy_pid 4' ]]"
+      eval "[[ \$(field '.unreachable[] | [(.pid | tostring), (.timeout_seconds | tostring)] | join(\" \")') == '$busy_pid 60' ]]"
 check 'agent-shell ls: an unreachable Emacs says why it could not be probed' \
       eval "[[ \$(field '.unreachable[].reason') =~ ^(timeout|refused)\$ ]] && [[ \$(field '.unreachable[].detail') == *[![:space:]]* ]]"
 
-CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/onlyours:$PATH" emacs_tool agent-shell ls --format table --timeout 4
+CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/onlyours:$PATH" emacs_tool agent-shell ls --format table --timeout 60
 rc=$?
 check 'agent-shell ls --format table, an Emacs unreachable: exits 3 with a header and a row per shell it reached' \
       eval "(( rc == 3 )) && head -1 '$tmpdir/stdout' | grep -q '^NAME  *REF  *STATUS' && grep -q '^tvshell-1a  *$shell_ref  *ready  *2 ' '$tmpdir/stdout'"
@@ -667,7 +680,7 @@ rc=$?
 check 'agent-shell ls with a non-numeric --timeout: usage on stderr, exit 2' \
       eval '(( rc == 2 )) && stdout_empty'
 
-CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/reachable:$PATH" emacs_tool agent-shell ls --timeout 4
+CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/reachable:$PATH" emacs_tool agent-shell ls --timeout 60
 rc=$?
 check 'agent-shell ls, every server answering: exits 0 with nothing unreachable' \
       eval "(( rc == 0 )) && [[ \$(field '.unreachable | length') == 0 ]] && [[ \$(field '.sessions | length') != 0 ]]"
@@ -689,10 +702,17 @@ cat > "$tmpdir/onlypar/lsof" <<FAKE
 #!/usr/bin/env bash
 "$real_lsof" "\$@" | awk -v keep=" $par1_pid $par2_pid " '/^p/ { on = index(keep, " " substr(\$0, 2) " ") } on'
 FAKE
+# A probe that runs past its budget is killed by timvisher_emacs, which
+# can come before emacsclient's own -w gives up, so a killed probe logs
+# its end too.
 cat > "$tmpdir/onlypar/emacsclient" <<FAKE
 #!/usr/bin/env bash
+child=
+trap '[[ -n \$child ]] && kill "\$child" 2>/dev/null; printf "end %(%s)T\\n" -1 >> "$tmpdir/par-log"; exit 143' TERM
 printf 'start %(%s)T\n' -1 >> "$tmpdir/par-log"
-"$(command -v emacsclient)" "\$@"
+"$(command -v emacsclient)" "\$@" &
+child=\$!
+wait "\$child"
 rc=\$?
 printf 'end %(%s)T\n' -1 >> "$tmpdir/par-log"
 exit \$rc
@@ -752,18 +772,8 @@ check 'agent-shell ls: a busy Emacs with backlog to spare is unreachable by time
 # listing above, a timeout, is all there is to check.
 if [[ $(uname -s) == Darwin ]]
 then
-  backlog_refused=no
-  for (( i = 0; i < 12; i += 1 ))
-  do
-    emacsclient -s "$socket_dir/tvbusy2" -w 1 --eval '(emacs-pid)' > /dev/null 2> "$tmpdir/backlog-err"
-    if grep -qi 'connection refused' "$tmpdir/backlog-err"
-    then
-      backlog_refused=yes
-      break
-    fi
-  done
   check 'a busy Emacs refuses connections outright once its probe backlog is full' \
-        test "$backlog_refused" = yes
+        fill_backlog tvbusy2
 
   CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/onlybusy2:$PATH" emacs_tool agent-shell ls --timeout 1
   check 'agent-shell ls: an Emacs refusing probes is reported refused, not timed out' \
@@ -820,11 +830,7 @@ start_emacs tvperm "(progn
     (insert (number-to-string (process-id (start-process \"child\" nil \"sleep\" \"300\")))))
   $idle)"
 perm_pid=$started_pid
-SECONDS=0
-until [[ -s $tmpdir/perm-child-pid ]] || (( 20 < SECONDS ))
-do
-  sleep 0.1
-done
+timvisher_tests_wait_for 120 test -s "$tmpdir/perm-child-pid"
 perm_child_pid=$(< "$tmpdir/perm-child-pid")
 other_pids+=("$perm_child_pid")
 printf '{"pid": %s, "sessionId": "perm0000-0000", "name": "tvperm-5e", "messagingSocketPath": "%s"}\n' \
@@ -866,14 +872,14 @@ check 'agent-shell ls --format table: a blocked shell shows its prompt title on 
       eval "(( rc == 0 )) && head -1 '$tmpdir/stdout' | grep -q ' PROMPT\$' && grep -q '^tvperm-5e .* blocked .* rm -rf build\$' '$tmpdir/stdout'"
 
 : > "$perm_log"
-perm_tool agent-shell permission-prompt approve tvperm-5e
+perm_tool agent-shell permission-prompt approve --timeout 60 tvperm-5e
 rc=$?
 check 'agent-shell permission-prompt approve: answers with allow_once and prints the outcome' \
       eval "(( rc == 0 )) && [[ \$(field '[.answer, .option.kind, .option.option_id, .outcome, .status, .next_prompt] | @tsv') == 'approve	allow_once	default	answered	busy	' ]]"
 check "agent-shell permission-prompt approve: goes through agent-shell's response path from a timer, without interrupting" \
       eval "[[ \$(cat '$perm_log') == 'respond 5 default in-timer=t' ]]"
 check 'agent-shell permission-prompt approve: logs the call with its caller, target and outcome' \
-      eval "[[ \$(last_log '[(.argv | join(\" \")), .caller.kind, .caller.session_id, .target_session, .outcome] | @tsv') == 'agent-shell permission-prompt approve tvperm-5e	claude	caller-0000	perm0000-0000	answered' ]]"
+      eval "[[ \$(last_log '[(.argv | join(\" \")), .caller.kind, .caller.session_id, .target_session, .outcome] | @tsv') == 'agent-shell permission-prompt approve --timeout 60 tvperm-5e	claude	caller-0000	perm0000-0000	answered' ]]"
 
 perm_tool agent-shell permission-prompt --show tvperm-5e
 rc=$?
@@ -888,7 +894,7 @@ check 'agent-shell permission-prompt deny, nothing pending: exits 1 with timvish
 
 emacsclient -s "$socket_dir/tvperm" --eval '(tv-reset-prompt)' > /dev/null
 : > "$perm_log"
-perm_tool agent-shell permission-prompt deny perm0000-0000
+perm_tool agent-shell permission-prompt deny --timeout 60 perm0000-0000
 rc=$?
 check 'agent-shell permission-prompt deny: rejects, then interrupts with force, both from a timer' \
       eval "(( rc == 0 )) && [[ \$(field '[.option.kind, .outcome, .status] | @tsv') == 'reject_once	answered	ready' ]] && [[ \$(paste -sd '|' '$perm_log') == 'respond 5 reject in-timer=t|interrupt t in-timer=t' ]]"
@@ -900,12 +906,12 @@ check 'agent-shell turn cancel, idle shell: a no-op that says so, exit 0' \
       eval "(( rc == 0 )) && [[ \$(field '[.outcome, .status] | @tsv') == 'idle	ready' ]] && stderr_has '\"code\":\"timvisher_emacs_turn_idle\"' && [[ ! -s '$perm_log' ]]"
 
 touch "$perm_busy"
-perm_tool agent-shell turn cancel tvperm-5e
+perm_tool agent-shell turn cancel --timeout 120 tvperm-5e
 rc=$?
 check 'agent-shell turn cancel: interrupts with force from a timer and waits for the shell to go idle' \
       eval "(( rc == 0 )) && [[ \$(field '[.outcome, .status] | @tsv') == 'cancelled	ready' ]] && [[ \$(cat '$perm_log') == 'interrupt t in-timer=t' ]]"
 check 'agent-shell turn cancel: logs the call with its caller, target and outcome' \
-      eval "[[ \$(last_log '[(.argv | join(\" \")), .caller.session_id, .target_session, .outcome] | @tsv') == 'agent-shell turn cancel tvperm-5e	caller-0000	perm0000-0000	cancelled' ]]"
+      eval "[[ \$(last_log '[(.argv | join(\" \")), .caller.session_id, .target_session, .outcome] | @tsv') == 'agent-shell turn cancel --timeout 120 tvperm-5e	caller-0000	perm0000-0000	cancelled' ]]"
 
 perm_tool agent-shell permission-prompt approve
 rc=$?
@@ -919,7 +925,7 @@ check 'agent-shell turn with an unknown action: usage on stderr, exit 2' \
 
 printf 'Pick up the deploy.\n' > "$tmpdir/recover-note"
 : > "$send_log"
-CLAUDE_CONFIG_DIR=$tmpdir/claude emacs_tool agent-shell recover fork --timeout 20 --message-file "$tmpdir/recover-note" tvshell-1a
+CLAUDE_CONFIG_DIR=$tmpdir/claude emacs_tool agent-shell recover fork --message-file "$tmpdir/recover-note" tvshell-1a
 rc=$?
 check 'agent-shell recover fork: waits for the new shell and prints the recovery' \
       eval "(( rc == 0 )) && [[ \$(field '[.status, .old_session_id, .new_session_id, .new_buffer, .forwarded_prompts] | @tsv') == 'recovered	abcd1111-0000	new-0000	shell-new	2' ]]"
@@ -946,11 +952,7 @@ start_emacs tvwedge "(progn
     (insert (number-to-string (process-id (start-process \"wedgechild\" nil \"sleep\" \"300\")))))
   $idle)"
 wedge_pid=$started_pid
-SECONDS=0
-until [[ -s $tmpdir/wedge-child-pid ]] || (( 20 < SECONDS ))
-do
-  sleep 0.1
-done
+timvisher_tests_wait_for 120 test -s "$tmpdir/wedge-child-pid"
 kill -STOP "$wedge_pid"
 wedge_child=$(< "$tmpdir/wedge-child-pid")
 other_pids+=("$wedge_child")
@@ -970,11 +972,7 @@ check 'agent-shell is-wedged, undetermined: forecloses recover fork and names th
 # waiting rather than refusing it.
 if [[ $(uname -s) == Darwin ]]
 then
-  for (( i = 0; i < 12; i += 1 ))
-  do
-    emacsclient -s "$socket_dir/tvwedge" -w 1 --eval '(emacs-pid)' > /dev/null 2> "$tmpdir/wedge-backlog-err"
-    grep -qi 'connection refused' "$tmpdir/wedge-backlog-err" && break
-  done
+  fill_backlog tvwedge
   CLAUDE_CONFIG_DIR=$tmpdir/claude emacs_tool agent-shell is-wedged --timeout 1 tvwedge-7w
   rc=$?
   check 'agent-shell is-wedged, an Emacs refusing probes: undetermined, and a longer budget is not the advice' \
@@ -991,6 +989,15 @@ cat > "$tmpdir/cleanupbin/lsof" <<FAKE
 "$real_lsof" "\$@" | awk -v keep=" $shell_pid $wedge_pid " '/^p/ { on = index(keep, " " substr(\$0, 2) " ") } on'
 FAKE
 chmod +x "$tmpdir/cleanupbin/lsof" || exit 1
+# The cases that ask only about tvshell list only tvshell: they get a
+# budget that only bounds a hang, and tvwedge, stopped, would make them
+# wait it out (on Linux; macOS refuses it once its backlog is full).
+mkdir -p "$tmpdir/cleanupshell" || exit 1
+cat > "$tmpdir/cleanupshell/lsof" <<FAKE
+#!/usr/bin/env bash
+"$real_lsof" "\$@" | awk -v keep=" $shell_pid " '/^p/ { on = index(keep, " " substr(\$0, 2) " ") } on'
+FAKE
+chmod +x "$tmpdir/cleanupshell/lsof" || exit 1
 
 cleanup_targets() {
   cat > "$tmpdir/cleanupbin/pgrep" <<FAKE
@@ -1005,12 +1012,12 @@ FAKE
 }
 
 cleanup_targets "$shell_pid"
-CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/cleanupbin:$PATH" emacs_tool cleanup --timeout 3
+CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/cleanupshell:$tmpdir/cleanupbin:$PATH" emacs_tool cleanup --timeout 60
 rc=$?
 check 'cleanup: a dry run names the Emacs hosting agent-shells and spares it' \
       eval "(( rc == 0 )) && stderr_has \"Sparing emacsen '$shell_pid': it hosts\" && ! stderr_has 'DRY_RUN: kill $shell_pid'"
 
-CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/cleanupbin:$PATH" emacs_tool cleanup --no-dry-run --timeout 3
+CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/cleanupshell:$tmpdir/cleanupbin:$PATH" emacs_tool cleanup --no-dry-run --timeout 60
 rc=$?
 check 'cleanup --no-dry-run: leaves an Emacs hosting agent-shells alive' \
       eval "(( rc == 0 )) && kill -0 '$shell_pid'"
@@ -1031,11 +1038,7 @@ check 'cleanup with a non-numeric --timeout: usage on stderr, exit 2' \
 kill -CONT "$wedge_pid"
 CLAUDE_CONFIG_DIR=$tmpdir/claude PATH="$tmpdir/cleanupbin:$PATH" emacs_tool cleanup --no-dry-run --even-with-agent-shells
 rc=$?
-SECONDS=0
-while kill -0 "$wedge_pid" 2>/dev/null && (( SECONDS < 15 ))
-do
-  sleep 0.2
-done
+timvisher_tests_wait_for 60 eval '! kill -0 "$wedge_pid" 2>/dev/null'
 check 'cleanup --even-with-agent-shells: kills it anyway, without asking what it hosts' \
       eval "(( rc == 0 )) && ! kill -0 '$wedge_pid' 2>/dev/null"
 

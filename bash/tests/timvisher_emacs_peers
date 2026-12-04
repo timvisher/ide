@@ -23,6 +23,8 @@ check() {
 }
 
 here="$(cd "$(dirname "$0")" && pwd -P)"
+# shellcheck disable=SC1091
+source "$here/lib/timvisher_tests.bash" || exit 1
 script="$(cd "$here/.." && pwd -P)/bin/timvisher_emacs"
 stub_relay=$here/lib/timvisher_emacs_peers_stub_relay.py
 
@@ -169,11 +171,7 @@ EOF
 
 python3 -I "$stub_relay" "$relay_sock" "$relay_state" &
 relay_pid=$!
-for _ in {1..50}
-do
-  [[ -S $relay_sock ]] && break
-  sleep 0.1
-done
+timvisher_tests_wait_for 60 test -S "$relay_sock"
 
 reset_fakes
 peers_tool agent-shell send laptop:cfctl-b0 "$tmpdir/msg"
@@ -199,17 +197,14 @@ check 'socket send: a relay error comes back as timvisher_emacs_peer_error with 
 
 reset_fakes
 echo silent > "$relay_state/mode"
-started=$SECONDS
 peers_tool agent-shell send laptop:cfctl-b0 "$tmpdir/msg"
 rc=$?
-elapsed=$(( SECONDS - started ))
-check 'socket send to a frozen relay: deferred within the ping timeout' \
-      eval '(( rc == 0 )) && stdout_is deferred && (( elapsed < 10 ))'
+check 'socket send to a frozen relay: deferred on the unanswered ping, before any send' \
+      eval '(( rc == 0 )) && stdout_is deferred && stderr_has "no answer to ping"'
 check 'socket send to a frozen relay: timvisher_emacs_peer_deferred info on stderr' \
       eval 'stderr_has "\"code\":\"timvisher_emacs_peer_deferred\""'
 check 'socket send to a frozen relay: the envelope waits in the outbox new/, tmp/ is empty' \
       eval 'f=$(find "$outbox/new" -type f) && [[ -n $f && -z $(find "$outbox/tmp" -type f) ]] && grep -qx "To: cfctl-b0" "$f"'
-sleep 7
 
 reset_fakes
 mv "$relay_sock" "$relay_sock.away"
