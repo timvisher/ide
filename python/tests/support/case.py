@@ -1,5 +1,7 @@
+import atexit
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,6 +12,22 @@ from support.remotes import REAL_GIT, bare_remote, worktree
 from timvisher.testing import fresh_home
 
 TIMVISHER_GH = pathlib.Path(__file__).resolve().parents[2] / "bin" / "timvisher_gh"
+
+_fixtures = {}
+
+
+# Built once per process and copied into each test, rather than five
+# git subprocesses per test: that was most of a GhTestCase's setUp.
+def _git_fixture(repo):
+    if repo not in _fixtures:
+        tmp = tempfile.TemporaryDirectory()
+        atexit.register(tmp.cleanup)
+        root = pathlib.Path(tmp.name)
+        remote = bare_remote(root, repo)
+        worktree(root, remote)
+        _fixtures[repo] = (tmp, root, remote.relative_to(root))
+    _, root, remote = _fixtures[repo]
+    return root, remote
 
 
 class GhTestCase(unittest.TestCase):
@@ -28,8 +46,13 @@ class GhTestCase(unittest.TestCase):
         self.github.add_repo(self.repo)
         (self.github.bin / "git").symlink_to(REAL_GIT)
 
-        self.remote = bare_remote(self.tmp, self.repo)
-        self.work = worktree(self.tmp, self.remote)
+        fixture, remote = _git_fixture(self.repo)
+        shutil.copytree(fixture / "remotes", self.tmp / "remotes", symlinks=True)
+        shutil.copytree(fixture / "work", self.tmp / "work", symlinks=True)
+        config = self.tmp / "work" / ".git" / "config"
+        config.write_text(config.read_text().replace(str(fixture / remote), str(self.tmp / remote)))
+        self.remote = self.tmp / remote
+        self.work = self.tmp / "work"
 
     def env(self, **extra):
         return {**os.environ, **self.github.env(), "FAKE_GH_REMOTES": str(self.tmp / "remotes"),
