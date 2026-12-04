@@ -59,6 +59,7 @@ logged() {
   shift
   env -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID -u TIMVISHER_CODEX -u TIMVISHER_AGENT_WRAPPER_EXEC \
     -u TIMVISHER_TOOL_LOG_CALLER_SESSION -u TIMVISHER_TOOL_LOG_CALLER_NAME \
+    -u TIMVISHER_TOOL_LOG_CHAIN -u TIMVISHER_TOOL_LOG_PROC \
     ${assigns[@]+"${assigns[@]}"} \
     bash -c 'source "$1"; shift; timvisher_tool_log_run faketool "$@"' _ "$lib" "$t/bin/faketool" "$@"
 }
@@ -286,6 +287,65 @@ then
   pass "log dir: the override, else ~/Library/Logs on macOS and ~/.local/state elsewhere"
 else
   fail "log dir: '$("$reader" --path)'"
+fi
+
+fake_proc=$t/proc
+fake_proc_entry() {
+  local pid=$1 ppid=$2
+  shift 2
+  mkdir -p "$fake_proc/$pid"
+  printf '%s (%s) S %s 0 0\n' "$pid" "${1##*/}" "$ppid" > "$fake_proc/$pid/stat"
+  printf '%s\0' "$@" > "$fake_proc/$pid/cmdline"
+}
+long=$(printf 'x%.0s' {1..300})
+fake_proc_entry "$$" 4242 bash tests/tool_log
+fake_proc_entry 4242 77 claude --token sekrit --name 'cfctl 7'
+fake_proc_entry 77 1 "$long"
+
+run_test
+logged -- no-chain </dev/null >/dev/null
+if jq -e 'has("chain") | not' <<<"$(last)" >/dev/null
+then
+  pass "no chain field unless TIMVISHER_TOOL_LOG_CHAIN is set"
+else
+  fail "chain without the variable: $(last)"
+fi
+
+run_test
+logged TIMVISHER_TOOL_LOG_CHAIN=1 TIMVISHER_TOOL_LOG_PROC="$fake_proc" -- chained </dev/null >/dev/null
+if jq -e --argjson me "$$" --arg w200 "${long:0:200}" '
+     .chain == [{"pid":$me,"argv":["bash","tests/tool_log"]},
+                {"pid":4242,"argv":["claude","--token","<redacted>","--name","cfctl 7"]},
+                {"pid":77,"argv":[$w200]}]' <<<"$(last)" >/dev/null
+then
+  pass "chain: each parent nearest first, redacted and cut to 200 characters, up to the one PID 1 adopted"
+else
+  fail "chain: $(last)"
+fi
+
+run_test
+rm -rf -- "$fake_proc/4242"
+logged TIMVISHER_TOOL_LOG_CHAIN=1 TIMVISHER_TOOL_LOG_PROC="$fake_proc" -- chain-gone </dev/null >/dev/null 2>"$t/chain.err"
+if jq -e --argjson me "$$" '.chain == [{"pid":$me,"argv":["bash","tests/tool_log"]}] and .rc == 0' <<<"$(last)" >/dev/null &&
+   [[ ! -s $t/chain.err ]]
+then
+  pass "chain: a parent it can't read ends the walk quietly"
+else
+  fail "chain, unreadable parent: $(last) err=$(cat "$t/chain.err")"
+fi
+
+run_test
+if [[ ! -r /proc/$$/stat ]]
+then
+  pass "chain from the real /proc: skipped, no /proc here"
+else
+  logged TIMVISHER_TOOL_LOG_CHAIN=1 -- chain-real </dev/null >/dev/null
+  if jq -e --argjson me "$$" '.chain[0].pid == $me and (.chain[0].argv | length) > 0' <<<"$(last)" >/dev/null
+  then
+    pass "chain from the real /proc starts at the caller"
+  else
+    fail "chain from the real /proc: $(last)"
+  fi
 fi
 
 echo
