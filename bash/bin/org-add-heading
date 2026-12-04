@@ -40,6 +40,8 @@
 
 set -euo pipefail
 
+org_tools=$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../lib/org_tools.el
+
 usage() {
   cat >&2 <<'EOF'
 Usage: org-add-heading <file.org> <new-heading> [parent-heading]
@@ -379,10 +381,7 @@ then
   (save-buffer))
 ELISP_EOF
   emacs --batch \
-    --eval "(require 'package)" \
-    --eval "(package-initialize)" \
-    --eval '(prepare-user-lisp)' \
-    --eval '(load "~/.config/emacs/init.el")' \
+    -l "$org_tools" \
     --load "$elisp_tmp"
   exit 0
 fi
@@ -574,8 +573,5 @@ cat >"$elisp_tmp" <<'ELISP_EOF'
 ELISP_EOF
 
 emacs --batch \
-  --eval "(require 'package)" \
-  --eval "(package-initialize)" \
-  --eval '(prepare-user-lisp)' \
-  --eval '(load "~/.config/emacs/init.el")' \
+  -l "$org_tools" \
   --load "$elisp_tmp"
