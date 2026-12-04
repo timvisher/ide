@@ -60,7 +60,9 @@ The HOME is a scratch copy, not a sandbox: ~/git/ide and
 ~/.config/timvisher/ide in it link to the real worktrees under test,
 so writes through them land in those worktrees.
 
-Suites run at nice 10, at most --jobs at a time. Each run's joblog,
+Suites run at nice 10, at most --jobs at a time, longest first by
+their median time in the newest 20 kept runs (suites with no history
+go first), so the output is in that order. Each run's joblog,
 output and load averages (sampled every 5 seconds) are kept in
 $XDG_STATE_HOME/timvisher_tests/runs/<time>-<pid>/, newest 100 runs,
 and the last line of output names that directory and the peak 1-minute
@@ -757,6 +759,57 @@ run_suite() {
   return "$rc"
 }
 
+runs=${XDG_STATE_HOME:-$HOME/.local/state}/timvisher_tests/runs
+
+# Longest first, by each suite's median time in the newest kept runs, and
+# suites with no history before all of them. Not discovery order: there
+# the longest suites started minutes in and their ends set the wall time.
+history=()
+while IFS= read -r joblog
+do
+  [[ -f $joblog ]] && history+=("$joblog")
+done < <(printf '%s\n' "$runs"/*/joblog | LC_ALL=C sort -r | head -n 20)
+for i in "${!labels[@]}"
+do
+  printf '%s\t%s\n' "$i" "${labels[i]}"
+done > "$run_dir/labels" || die "Can't write '%s'" "$run_dir/labels"
+order=()
+while IFS= read -r i
+do
+  order+=("$i")
+done < <(awk -F'\t' '
+  FILENAME != labels {
+    if (FNR == 1) next
+    n = split($NF, words, " ")
+    times[words[n]] = times[words[n]] " " $4
+    next
+  }
+  {
+    k = split(times[$2], t, " ")
+    for (a = 2; a <= k; a++)
+      for (b = a; 1 < b && t[b] < t[b - 1]; b--)
+      {
+        x = t[b]; t[b] = t[b - 1]; t[b - 1] = x
+      }
+    printf "%s\t%d\n", (k == 0 ? 1e18 : t[int((k + 1) / 2)] + 0), $1
+  }' labels="$run_dir/labels" "${history[@]}" "$run_dir/labels" |
+  LC_ALL=C sort -t$'\t' -k1,1gr -k2,2n | cut -f2)
+(( ${#order[@]} == ${#labels[@]} )) || die "Can't order the suites by their history"
+ordered_labels=() ordered_roots=() ordered_kinds=() ordered_targets=() ordered_tiers=()
+for i in "${order[@]}"
+do
+  ordered_labels+=("${labels[i]}")
+  ordered_roots+=("${roots[i]}")
+  ordered_kinds+=("${kinds[i]}")
+  ordered_targets+=("${targets[i]}")
+  ordered_tiers+=("${tiers[i]}")
+done
+labels=("${ordered_labels[@]}")
+roots=("${ordered_roots[@]}")
+kinds=("${ordered_kinds[@]}")
+targets=("${ordered_targets[@]}")
+tiers=("${ordered_tiers[@]}")
+
 {
   printf 'core=%q\noverlay=%q\nrun_dir=%q\ntemplate=%q\nbase_path=%q\nreal_git=%q\n' \
     "$core" "$overlay" "$run_dir" "$template" "$base_path" "$real_git"
@@ -774,7 +827,6 @@ run_suite() {
 # branch under test.
 timvisher_date=$(dirname "$(realpath "${BASH_SOURCE[0]}")")/timvisher_date
 
-runs=${XDG_STATE_HOME:-$HOME/.local/state}/timvisher_tests/runs
 kept=$runs/$("$timvisher_date" now -u +%Y%m%dT%H%M%SZ)-$$
 mkdir -p "$kept" || die "Can't create '%s'" "$kept"
 while IFS= read -r old
