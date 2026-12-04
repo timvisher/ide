@@ -37,6 +37,13 @@
 #   {"kind":"human","tty":"ttys003"}
 #     otherwise
 #
+# With TIMVISHER_TOOL_LOG_CHAIN set, where /proc has it (Linux), the line
+# also has chain: the processes above the caller, nearest first, each as
+# {"pid":N,"argv":[...]}, redacted like argv with each word cut to 200
+# characters, up to the first whose parent is PID 1 (an orphaned call has
+# an empty chain). It is opt-in because it reads /proc for each level on
+# every call.
+#
 # Only the args are logged, never the environment, so a wrapper under
 # 'op run' cannot leak resolved secrets.
 #
@@ -205,6 +212,33 @@ timvisher_tool_log__caller() {
   timvisher_tool_log__caller_out="{\"kind\":\"human\",\"tty\":${timvisher_tool_log__json_out}}"
 }
 
+# JSON for the chain field, in timvisher_tool_log__chain_out: empty
+# unless TIMVISHER_TOOL_LOG_CHAIN is set. Builtins only (no forks), and a
+# process it can't read (gone, or another user's) ends the walk.
+timvisher_tool_log__chain() {
+  local proc=${TIMVISHER_TOOL_LOG_PROC:-/proc} pid=$PPID stat ppid out='' sep='' hops=0 word
+  local -a words
+  timvisher_tool_log__chain_out=
+  [[ -n ${TIMVISHER_TOOL_LOG_CHAIN-} && -d $proc/$pid ]] || return 0
+  while (( 1 < pid && hops < 64 ))
+  do
+    { IFS= read -r stat < "$proc/$pid/stat" && mapfile -d '' words < "$proc/$pid/cmdline"; } 2>/dev/null || break
+    stat=${stat##*) }
+    read -r _ ppid _ <<<"$stat"
+    for word in "${!words[@]}"
+    do
+      words[word]=${words[word]:0:200}
+    done
+    timvisher_tool_log__argv ${words[@]+"${words[@]}"}
+    out+="$sep{\"pid\":$pid,\"argv\":$timvisher_tool_log__argv_out}"
+    sep=,
+    [[ $ppid =~ ^[0-9]+$ ]] || break
+    pid=$ppid
+    (( hops += 1 ))
+  done
+  timvisher_tool_log__chain_out=",\"chain\":[$out]"
+}
+
 timvisher_tool_log_caller() {
   timvisher_tool_log__caller
   printf '%s\n' "$timvisher_tool_log__caller_out"
@@ -238,6 +272,7 @@ timvisher_tool_log_write() {
   ts=${ts:0:23}Z
   host=${HOSTNAME:-unknown}
 
+  timvisher_tool_log__chain
   timvisher_tool_log__argv "$@"
   timvisher_tool_log__caller
   timvisher_tool_log__json "$ts"; line="{\"ts\":$timvisher_tool_log__json_out"
@@ -248,7 +283,7 @@ timvisher_tool_log_write() {
   timvisher_tool_log__json "$PWD"; line+=",\"cwd\":$timvisher_tool_log__json_out"
   line+=",\"rc\":${rc},\"duration_ms\":$(( (b - a) / 1000 ))"
   timvisher_tool_log__json "${host%%.*}"; line+=",\"host\":$timvisher_tool_log__json_out"
-  line+=",\"caller\":$timvisher_tool_log__caller_out${extra}}"
+  line+=",\"caller\":$timvisher_tool_log__caller_out${timvisher_tool_log__chain_out}${extra}}"
 
   if ! { [[ -d $dir ]] || mkdir -p -- "$dir"; } 2>/dev/null ||
      ! printf '%s\n' "$line" >> "$file" 2>/dev/null
