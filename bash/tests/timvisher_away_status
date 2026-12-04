@@ -60,7 +60,7 @@ FAKE
 
 cat > "$tmpdir/bin/pgrep" <<'FAKE'
 #!/usr/bin/env bash
-[[ -n $FAKE_SCREENSAVER ]]
+[[ $1 == -qx && -n $FAKE_SCREENSAVER && $FAKE_SCREENSAVER =~ ^($2)$ ]]
 FAKE
 
 chmod +x "$tmpdir/bin/ioreg" "$tmpdir/bin/pgrep" || exit 1
@@ -103,9 +103,21 @@ check "idle at the threshold" \
   '{"idle_seconds":600,"idle_threshold_seconds":600,"screensaver_active":false,"screen_locked":false,"idle":true,"away":true,"away_reasons":["idle"]}' \
   600000000000 '' ''
 
-check "screensaver running" \
+check "ScreenSaverEngine running" \
   '{"idle_seconds":30,"idle_threshold_seconds":600,"screensaver_active":true,"screen_locked":false,"idle":false,"away":true,"away_reasons":["screensaver"]}' \
-  30000000000 1 ''
+  30000000000 ScreenSaverEngine ''
+
+check "iLifeSlideshows running" \
+  '{"idle_seconds":30,"idle_threshold_seconds":600,"screensaver_active":true,"screen_locked":false,"idle":false,"away":true,"away_reasons":["screensaver"]}' \
+  30000000000 iLifeSlideshows ''
+
+check "a wallpaper extension is not a screensaver" \
+  '{"idle_seconds":30,"idle_threshold_seconds":600,"screensaver_active":false,"screen_locked":false,"idle":false,"away":false,"away_reasons":[]}' \
+  30000000000 WallpaperAerialsExtension ''
+
+check "a name containing a screensaver's is not one" \
+  '{"idle_seconds":30,"idle_threshold_seconds":600,"screensaver_active":false,"screen_locked":false,"idle":false,"away":false,"away_reasons":[]}' \
+  30000000000 iLifeSlideshowsHelper ''
 
 check "screen locked" \
   '{"idle_seconds":0,"idle_threshold_seconds":600,"screensaver_active":false,"screen_locked":true,"idle":false,"away":true,"away_reasons":["locked"]}' \
@@ -113,7 +125,7 @@ check "screen locked" \
 
 check "every reason at once" \
   '{"idle_seconds":3600,"idle_threshold_seconds":600,"screensaver_active":true,"screen_locked":true,"idle":true,"away":true,"away_reasons":["screensaver","locked","idle"]}' \
-  3600000000000 1 "$locked_xml"
+  3600000000000 iLifeSlideshows "$locked_xml"
 
 check "lock key present but false" \
   '{"idle_seconds":0,"idle_threshold_seconds":600,"screensaver_active":false,"screen_locked":false,"idle":false,"away":false,"away_reasons":[]}' \

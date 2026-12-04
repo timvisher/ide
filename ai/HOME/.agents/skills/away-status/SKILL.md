@@ -105,7 +105,9 @@ or publish work that is still unsigned or unvalidated.
 - `idle_seconds`: IOHIDSystem `HIDIdleTime`, the counter that drives
   the screensaver. Free to read, with no permissions needed. Keyboard,
   mouse and trackpad input resets it; agent activity does not.
-- `screensaver_active`: a `ScreenSaverEngine` process exists.
+- `screensaver_active`: a `ScreenSaverEngine` or `iLifeSlideshows`
+  process exists. macOS 27 runs the slideshow screensaver as
+  `iLifeSlideshows.appex` and never starts `ScreenSaverEngine`.
 - `screen_locked`: the console session has `CGSSessionScreenIsLocked`.
 - `idle`: `600 <= idle_seconds`.
 

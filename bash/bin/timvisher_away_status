@@ -26,7 +26,8 @@ Print a JSON object describing whether the human is away:
   checked_at_epoch        the same, in epoch seconds
   idle_seconds            whole seconds since the last HID input event
   idle_threshold_seconds  ${idle_threshold_seconds}
-  screensaver_active      ScreenSaverEngine is running
+  screensaver_active      a screensaver process (ScreenSaverEngine,
+                          iLifeSlideshows) is running
   screen_locked           the console session's screen is locked
   idle                    idle_threshold_seconds <= idle_seconds
   away                    screensaver_active || screen_locked || idle
@@ -158,7 +159,12 @@ console_users=$(ioreg -n Root -d 1 -a | plutil -extract IOConsoleUsers json -o -
 reasons=()
 
 screensaver_active=false
-if pgrep -qx ScreenSaverEngine
+# A fixed list of names rather than the module configured in
+# com.apple.screensaver: macOS 27 runs the slideshow screensaver as its own
+# iLifeSlideshows.appex process and never starts ScreenSaverEngine, but the
+# Wallpaper*Extension processes run all the time as the desktop wallpaper,
+# so matching whatever module is configured could read as always away.
+if pgrep -qx 'ScreenSaverEngine|iLifeSlideshows'
 then
   screensaver_active=true
   reasons+=('"screensaver"')
