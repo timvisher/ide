@@ -10,7 +10,8 @@
 # timvisher_real_bin prints the first executable <name> among, in order:
 #   1. <dir>/<name> for each <dir> given: the tool's preferred source
 #      (bzl passes dogbrew's bin, which Datadog ships it through)
-#   2. $(brew --prefix)/bin/<name>, when brew runs and that file exists
+#   2. $(brew --prefix)/bin/<name>, when brew runs and that file exists;
+#      brew runs only when no <dir> had <name>
 #   3. <name> in each PATH entry
 # It skips anything whose realpath is <wrapper>, that sits in the
 # wrapper's directory, or that sits in a directory listed in
@@ -41,36 +42,9 @@ timvisher_real_bin_skip_self() {
   export TIMVISHER_REAL_BIN_SKIP="${TIMVISHER_REAL_BIN_SKIP:+${TIMVISHER_REAL_BIN_SKIP}:}${self_real%/*}"
 }
 
-timvisher_real_bin() {
-  local name=$1 self=$2
-  shift 2
-  local self_real self_dir prefix dir candidate candidate_real skip skipped
-  local deny=${TIMVISHER_TESTS_DENY_DIR-}
-  local -a candidates=() path_entries=() skip_dirs=()
-
-  self_real=$(realpath "$self" 2>/dev/null) || self_real=$self
-  self_dir=${self_real%/*}
-
-  for dir in "$@"
-  do
-    candidates+=("$dir/$name")
-  done
-  if command -v brew >/dev/null 2>&1 &&
-       prefix=$(brew --prefix 2>/dev/null) &&
-       [[ -n $prefix ]]
-  then
-    candidates+=("$prefix/bin/$name")
-  fi
-  IFS=: read -ra path_entries <<< "$PATH"
-  for dir in "${path_entries[@]}"
-  do
-    [[ -n $dir ]] && candidates+=("$dir/$name")
-  done
-
-  IFS=: read -ra skip_dirs <<< "${TIMVISHER_REAL_BIN_SKIP-}"
-  skip_dirs+=("$self_dir")
-
-  for candidate in "${candidates[@]}"
+timvisher_real_bin__pick() {
+  local candidate candidate_real skip skipped
+  for candidate in "$@"
   do
     [[ -f $candidate && -x $candidate ]] || continue
     candidate_real=$(realpath "$candidate" 2>/dev/null) || candidate_real=$candidate
@@ -93,6 +67,44 @@ timvisher_real_bin() {
     return 0
   done
   return 1
+}
+
+timvisher_real_bin() {
+  local name=$1 self=$2
+  shift 2
+  local self_real self_dir prefix dir
+  local deny=${TIMVISHER_TESTS_DENY_DIR-}
+  local -a candidates=() path_entries=() skip_dirs=()
+
+  self_real=$(realpath "$self" 2>/dev/null) || self_real=$self
+  self_dir=${self_real%/*}
+
+  IFS=: read -ra skip_dirs <<< "${TIMVISHER_REAL_BIN_SKIP-}"
+  skip_dirs+=("$self_dir")
+
+  # The given dirs are tried before brew runs, not merely ranked ahead of
+  # it: dogbrew's brew shim forks telemetry that runs 'ddtool appgate
+  # probe', so a ddtool wrapper that always ran brew --prefix re-entered
+  # itself without end.
+  for dir in "$@"
+  do
+    candidates+=("$dir/$name")
+  done
+  timvisher_real_bin__pick "${candidates[@]}" && return 0
+
+  candidates=()
+  if command -v brew >/dev/null 2>&1 &&
+       prefix=$(brew --prefix 2>/dev/null) &&
+       [[ -n $prefix ]]
+  then
+    candidates+=("$prefix/bin/$name")
+  fi
+  IFS=: read -ra path_entries <<< "$PATH"
+  for dir in "${path_entries[@]}"
+  do
+    [[ -n $dir ]] && candidates+=("$dir/$name")
+  done
+  timvisher_real_bin__pick "${candidates[@]}"
 }
 
 # timvisher_real_bin_script_dirs <name> prints, ':'-separated for

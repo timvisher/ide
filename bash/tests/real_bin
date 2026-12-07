@@ -75,6 +75,20 @@ else
 fi
 
 run_test
+mv "$t/brewbin/brew" "$t/brewbin/brew.real"
+printf '#!/bin/sh\ntouch %q\nexec %q "$@"\n' "$t/brew-ran" "$t/brewbin/brew.real" > "$t/brewbin/brew"
+chmod +x "$t/brewbin/brew"
+rm -f "$t/brew-ran"
+got=$(resolve "$t/preferred/bin")
+if [[ $got == "$t/preferred/bin/tool" && ! -e $t/brew-ran ]]
+then
+  pass "a given dir that has the tool resolves without running brew"
+else
+  fail "given dir hit: got '$got', brew ran: $([[ -e $t/brew-ran ]] && echo yes || echo no)"
+fi
+mv "$t/brewbin/brew.real" "$t/brewbin/brew"
+
+run_test
 got=$(resolve)
 if [[ $got == "$t/homebrew/bin/tool" ]]
 then
