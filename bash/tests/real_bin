@@ -60,9 +60,11 @@ fake_tool "$t/preferred/bin/tool"
 fake_tool "$t/pathdir/tool"
 
 resolve() {
-  env -u TIMVISHER_REAL_BIN_SKIP PATH="$t/wrap:$t/brewbin:$t/pathdir:$t/tools:/usr/bin:/bin" \
+  env -u TIMVISHER_REAL_BIN_SKIP -u HOMEBREW_PREFIX PATH="$t/wrap:$t/brewbin:$t/pathdir:$t/tools:/usr/bin:/bin" \
+    ${resolve_env[@]+"${resolve_env[@]}"} \
     bash -c 'source "$1"; shift; timvisher_real_bin "$@"' _ "$funcs" tool "$t/wrap/tool" "$@"
 }
+resolve_env=()
 
 run_test
 fake_brew "$t/homebrew"
@@ -73,6 +75,30 @@ then
 else
   fail "given dir and Homebrew: got '$got'"
 fi
+
+run_test
+printf '#!/bin/sh\ntouch %q\necho %q\n' "$t/brew-ran" "$t/homebrew" > "$t/brewbin/brew"
+rm -f -- "$t/brew-ran"
+got=$(resolve "$t/preferred/bin")
+if [[ $got == "$t/preferred/bin/tool" && ! -e $t/brew-ran ]]
+then
+  pass "a given dir that has the tool never runs brew (dogbrew's brew-shim telemetry calls ddtool)"
+else
+  fail "given dir found: got '$got', brew ran: $([[ -e $t/brew-ran ]] && echo yes || echo no)"
+fi
+
+run_test
+rm -f -- "$t/brew-ran"
+resolve_env=(HOMEBREW_PREFIX="$t/homebrew")
+got=$(resolve "$t/nowhere")
+resolve_env=()
+if [[ $got == "$t/homebrew/bin/tool" && ! -e $t/brew-ran ]]
+then
+  pass "HOMEBREW_PREFIX finds Homebrew's copy without running brew"
+else
+  fail "HOMEBREW_PREFIX: got '$got', brew ran: $([[ -e $t/brew-ran ]] && echo yes || echo no)"
+fi
+fake_brew "$t/homebrew"
 
 run_test
 got=$(resolve)

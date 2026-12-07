@@ -10,7 +10,8 @@
 # timvisher_real_bin prints the first executable <name> among, in order:
 #   1. <dir>/<name> for each <dir> given: the tool's preferred source
 #      (bzl passes dogbrew's bin, which Datadog ships it through)
-#   2. $(brew --prefix)/bin/<name>, when brew runs and that file exists
+#   2. <Homebrew prefix>/bin/<name>: $HOMEBREW_PREFIX, or else
+#      $(brew --prefix) when brew runs
 #   3. <name> in each PATH entry
 # It skips anything whose realpath is <wrapper>, that sits in the
 # wrapper's directory, or that sits in a directory listed in
@@ -41,42 +42,16 @@ timvisher_real_bin_skip_self() {
   export TIMVISHER_REAL_BIN_SKIP="${TIMVISHER_REAL_BIN_SKIP:+${TIMVISHER_REAL_BIN_SKIP}:}${self_real%/*}"
 }
 
-timvisher_real_bin() {
-  local name=$1 self=$2
-  shift 2
-  local self_real self_dir prefix dir candidate candidate_real skip skipped
-  local deny=${TIMVISHER_TESTS_DENY_DIR-}
-  local -a candidates=() path_entries=() skip_dirs=()
-
-  self_real=$(realpath "$self" 2>/dev/null) || self_real=$self
-  self_dir=${self_real%/*}
-
-  for dir in "$@"
-  do
-    candidates+=("$dir/$name")
-  done
-  if command -v brew >/dev/null 2>&1 &&
-       prefix=$(brew --prefix 2>/dev/null) &&
-       [[ -n $prefix ]]
-  then
-    candidates+=("$prefix/bin/$name")
-  fi
-  IFS=: read -ra path_entries <<< "$PATH"
-  for dir in "${path_entries[@]}"
-  do
-    [[ -n $dir ]] && candidates+=("$dir/$name")
-  done
-
-  IFS=: read -ra skip_dirs <<< "${TIMVISHER_REAL_BIN_SKIP-}"
-  skip_dirs+=("$self_dir")
-
-  for candidate in "${candidates[@]}"
+# Prints the first usable candidate of those given; see timvisher_real_bin.
+timvisher_real_bin__first() {
+  local candidate candidate_real skip skipped
+  for candidate in "$@"
   do
     [[ -f $candidate && -x $candidate ]] || continue
     candidate_real=$(realpath "$candidate" 2>/dev/null) || candidate_real=$candidate
-    [[ $candidate_real == "$self_real" ]] && continue
+    [[ $candidate_real == "$timvisher_real_bin__self_real" ]] && continue
     skipped=false
-    for skip in "${skip_dirs[@]}"
+    for skip in "${timvisher_real_bin__skip_dirs[@]}"
     do
       if [[ -n $skip && ${candidate_real%/*} == "$skip" ]]
       then
@@ -85,14 +60,51 @@ timvisher_real_bin() {
       fi
     done
     [[ $skipped == true ]] && continue
-    if [[ -n $deny && -x $deny/$name && $candidate_real != "${deny%/*}"/* ]]
+    if [[ -n $timvisher_real_bin__deny && -x $timvisher_real_bin__deny/$timvisher_real_bin__name &&
+            $candidate_real != "${timvisher_real_bin__deny%/*}"/* ]]
     then
-      candidate=$deny/$name
+      candidate=$timvisher_real_bin__deny/$timvisher_real_bin__name
     fi
     printf '%s\n' "$candidate"
     return 0
   done
   return 1
+}
+
+# The given dirs are tried before brew runs at all, and $HOMEBREW_PREFIX
+# before brew --prefix: brew is dogbrew's brew-shim, whose telemetry runs
+# 'ddtool appgate probe', and the ddtool shim resolves through here, so
+# running brew to find ddtool fed itself forever.
+timvisher_real_bin() {
+  local timvisher_real_bin__name=$1 self=$2
+  shift 2
+  local timvisher_real_bin__self_real prefix dir
+  local timvisher_real_bin__deny=${TIMVISHER_TESTS_DENY_DIR-}
+  local -a candidates=() path_entries=() timvisher_real_bin__skip_dirs=()
+
+  timvisher_real_bin__self_real=$(realpath "$self" 2>/dev/null) || timvisher_real_bin__self_real=$self
+  IFS=: read -ra timvisher_real_bin__skip_dirs <<< "${TIMVISHER_REAL_BIN_SKIP-}"
+  timvisher_real_bin__skip_dirs+=("${timvisher_real_bin__self_real%/*}")
+
+  for dir in "$@"
+  do
+    candidates+=("$dir/$timvisher_real_bin__name")
+  done
+  (( 0 < ${#candidates[@]} )) && timvisher_real_bin__first "${candidates[@]}" && return 0
+
+  candidates=()
+  prefix=${HOMEBREW_PREFIX-}
+  if [[ -z $prefix ]] && command -v brew >/dev/null 2>&1
+  then
+    prefix=$(brew --prefix 2>/dev/null)
+  fi
+  [[ -n $prefix ]] && candidates+=("$prefix/bin/$timvisher_real_bin__name")
+  IFS=: read -ra path_entries <<< "$PATH"
+  for dir in "${path_entries[@]}"
+  do
+    [[ -n $dir ]] && candidates+=("$dir/$timvisher_real_bin__name")
+  done
+  (( 0 < ${#candidates[@]} )) && timvisher_real_bin__first "${candidates[@]}"
 }
 
 # timvisher_real_bin_script_dirs <name> prints, ':'-separated for
