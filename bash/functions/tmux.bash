@@ -1030,6 +1030,12 @@ function ntmux3__report_agent() {
     local record by_hand
     record=$(ntmux3__agent_record "$id")
     by_hand="timvisher_emacs agent-shell start --emacs \$(ntmux3 get-editor-pid '${session_name}') --agent ${agent}"
+    local host=''
+    if [[ $session_name == *'|'* ]]
+    then
+        host=${session_name%%|*}
+        by_hand="on ${host}, timvisher_emacs agent-shell start --emacs \$(ntmux3 get-editor-pid '${session_name#*|}') --agent ${agent}"
+    fi
 
     if [[ ! -s $record ]]
     then
@@ -1058,7 +1064,9 @@ function ntmux3__report_agent() {
     fi
 
     local identity='{}'
-    if [[ $(jq -r .agent "$record") == claude ]]
+    # Not asked of this host's Emacsen for a proxy: the session lives in
+    # the owner's, which none of them can see.
+    if [[ -z $host && $(jq -r .agent "$record") == claude ]]
     then
         identity=$(timvisher_emacs agent-shell identify "$(jq -r .session_id "$record")" 2>/dev/null) ||
             identity='{}'
@@ -1226,10 +1234,33 @@ function ntmux3__remote() {
         id=$(ntmux3__remote_find "$name") || id=''
     fi
 
+    local agent='' prompt_file=''
+    if [[ -z $session ]]
+    then
+        agent=${TIMVISHER_AGENT_SHELL_AGENT-}
+        prompt_file=${TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE-}
+        if [[ -z $agent && -n $prompt_file ]]
+        then
+            agent=claude
+        fi
+        case $agent in
+            ''|claude|codex)
+                ;;
+            *)
+                ntmux3__fail "TIMVISHER_AGENT_SHELL_AGENT '${agent}' is not claude or codex."
+                return 1
+                ;;
+        esac
+    fi
+
     local execution='' log='' offset=0
     if [[ -z $id ]]
     then
         execution=$(ntmux3__execution) || return 1
+        if [[ -n $prompt_file ]]
+        then
+            prompt_file=$(ntmux3__execution_prompt "$execution" "$prompt_file") || return 1
+        fi
         log="$(ntmux3__executions_dir ntmux3)/${execution}/log"
         if ! : >> "$log"
         then
@@ -1245,6 +1276,14 @@ function ntmux3__remote() {
             return 1
         }
         local -a runner_command=("$runner" --host "$host" --execution "$execution" --log "$log")
+        if [[ -n $agent ]]
+        then
+            runner_command+=(--agent "$agent")
+        fi
+        if [[ -n $prompt_file ]]
+        then
+            runner_command+=(--prompt-file "$prompt_file")
+        fi
         if [[ -n $session ]]
         then
             runner_command+=(--session "$session")
@@ -1290,9 +1329,12 @@ function ntmux3__remote() {
                 printf '%s\n' "$name"
                 return 0
             fi
-            if ! ntmux3__wait_for_terminal "$log" "$execution" '' "$offset" "ntmux3 --workspace=${host}"
+            if ! ntmux3__wait_for_terminal "$log" "$execution" "$agent" "$offset" "ntmux3 --workspace=${host}"
             then
-                tmux kill-session -t "$id" 2>/dev/null
+                if [[ $(cat -- "${log%/*}/proxy.state" 2>/dev/null) != ready ]]
+                then
+                    tmux kill-session -t "$id" 2>/dev/null
+                fi
                 return 1
             fi
             ;;

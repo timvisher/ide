@@ -69,7 +69,10 @@ do
 done
 shift
 source '${tests_dir}/lib/timvisher_tests.bash'
-timvisher_tests_with_home '${remote_home}' bash -c "\$*"
+rc=0
+timvisher_tests_with_home '${remote_home}' bash -c "\$*" || rc=\$?
+printf 'done %s\n' "\$*" >> '${t_dir}/ssh.calls'
+exit "\$rc"
 STUB
 
 cat > "${t_dir}/bin/mosh" <<STUB
@@ -77,7 +80,7 @@ cat > "${t_dir}/bin/mosh" <<STUB
 printf '%s\n' "\$*" >> '${t_dir}/mosh.calls'
 command=\${*: -1}
 id=\${command#export TIMVISHER_NTMUX3_EXECUTION=}
-id=\${id%%;*}
+id=\${id%%[; ]*}
 log='${remote_home}/.local/state/timvisher/ntmux3/executions/'\$id/log
 say() {
   printf '{"type":"instruction","level":"%s","code":"%s","message":"%s"%s}\n' "\$@" >> "\$log"
@@ -87,6 +90,12 @@ case \$(cat '${t_dir}/scenario') in
     say info ntmux3_started started ',"data":{"pid":1}'
     say info ntmux3_worktree_ready 'worktree ready' ''
     say info ntmux3_session_ready ready ',"data":{"session":"org/repo/main","path":""}'
+    exec sleep 3600
+    ;;
+  agent)
+    say info ntmux3_started started ',"data":{"pid":1}'
+    say info ntmux3_session_ready ready ',"data":{"session":"org/repo/main","path":""}'
+    printf '{"emacs_pid":7,"state":"started","agent":"codex","buffer":"b","session_id":"s-1"}\n' > "\${log%/*}/agent-shell.json"
     exec sleep 3600
     ;;
   fail)
@@ -238,6 +247,51 @@ else
 fi
 tmux kill-session -t "$sid"
 NTMUX3_TEST_ENV=(env)
+
+run_test
+printf 'do the thing\n' > "${t_dir}/prompt.md"
+start agent --agent codex --prompt-file "${t_dir}/prompt.md" -- org/repo/main
+remote_prompt="${remote_home}/.local/state/timvisher/agent-shell/executions/${execution}/prompt.md"
+if wait_for '[[ -s ${log%/*}/agent-shell.json ]]' && [[ $(state) == ready ]] &&
+     [[ $(jq -r .session_id "${log%/*}/agent-shell.json") == s-1 ]] &&
+     [[ $(< "$remote_prompt") == 'do the thing' ]] &&
+     [[ $(tail -n 1 "${t_dir}/mosh.calls") == "-p 6001:6010 workspace-h -- bash -ic export TIMVISHER_NTMUX3_EXECUTION=${execution} TIMVISHER_AGENT_SHELL_AGENT=codex TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE=${remote_prompt}; ntmux3 org/repo/main" ]]
+then
+  pass "--agent and --prompt-file reach the owner's ntmux3, and its agent-shell record comes back next to the log"
+else
+  fail "agent: state='$(state)' record='$(cat "${log%/*}/agent-shell.json" 2> /dev/null)' prompt='$(cat "$remote_prompt" 2> /dev/null)' mosh='$(tail -n 1 "${t_dir}/mosh.calls")'"
+fi
+tmux kill-session -t "$sid"
+
+run_test
+NTMUX3_TEST_ENV=(env TIMVISHER_NTMUX3_AGENT_DEADLINE=1)
+start ready --agent claude -- org/repo/main
+if wait_for '[[ $(state) == ready ]]' && wait_for 'grep -qxF "done bash -s -- ${execution} 1" "${t_dir}/ssh.calls"' &&
+     [[ ! -e ${log%/*}/agent-shell.json ]] && [[ $(tail -n 1 "${t_dir}/mosh.calls") == *"TIMVISHER_AGENT_SHELL_AGENT=claude; ntmux3 org/repo/main" ]]
+then
+  pass "an owner whose Emacs writes no agent-shell record leaves none here"
+else
+  fail "no record: state='$(state)' record='$(cat "${log%/*}/agent-shell.json" 2> /dev/null)'"
+fi
+tmux kill-session -t "$sid"
+NTMUX3_TEST_ENV=(env)
+
+for case in \
+  'agent with --session|--agent claude --session a/b' \
+  'prompt without an agent|--prompt-file /dev/null -- org/repo/main' \
+  'unknown agent|--agent gpt -- org/repo/main'
+do
+  IFS='|' read -r label argv <<< "$case"
+  read -ra argv <<< "$argv"
+  run_test
+  err=$(TMUX_PANE=%0 "$runner" --host h --execution x --log "${t_dir}/x.log" "${argv[@]}" 2>&1 > /dev/null) && rc=0 || rc=$?
+  if (( rc != 0 )) && [[ $err == Usage:* ]]
+  then
+    pass "the proxy refuses: ${label}"
+  else
+    fail "${label}: rc=${rc} err='${err:0:80}'"
+  fi
+done
 
 run_test
 start attach --session a/b
