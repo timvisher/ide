@@ -2,7 +2,8 @@
 
 show_help() {
   cat <<'HELP'
-Usage: timvisher_ntmux3_proxy --host <host> --execution <id> --log <file> -- <ntmux3 target>...
+Usage: timvisher_ntmux3_proxy --host <host> --execution <id> --log <file>
+         [--agent claude|codex] [--prompt-file <file>] -- <ntmux3 target>...
        timvisher_ntmux3_proxy --host <host> --execution <id> --log <file> --session <session>
 
 The pane runner of an ntmux3 -W proxy session; ntmux3 -W starts it in the
@@ -19,6 +20,14 @@ ntmux3_session_ready, or ntmux3_failed when <host> fails, reports no
 start in time (TIMVISHER_NTMUX3_REMOTE_STARTUP_DEADLINE, default 120s),
 no session in time (TIMVISHER_NTMUX3_REMOTE_DEADLINE, default 3600s), or
 mosh exits first. On failure the pane waits for Enter.
+
+With --agent, <host>'s ntmux3 runs with TIMVISHER_AGENT_SHELL_AGENT, and
+with --prompt-file, the file is copied to <host>'s
+agent-shell/executions/<id>/prompt.md first and named by
+TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE. Once the session is ready, the
+agent-shell.json the editor Emacs on <host> writes for <id> is copied next
+to <file>, where ntmux3 waits for it, if it comes within
+TIMVISHER_NTMUX3_AGENT_DEADLINE (default 240s).
 
 With --session, it attaches to <session> on <host> without resolving
 anything.
@@ -38,7 +47,7 @@ source ~/.functions/aictl.bash || {
   exit 1
 }
 
-host='' execution='' log='' session=''
+host='' execution='' log='' session='' agent='' prompt_file=''
 while (( 0 < $# ))
 do
   case $1 in
@@ -46,7 +55,7 @@ do
       show_help
       exit 0
       ;;
-    --host|--execution|--log|--session)
+    --host|--execution|--log|--session|--agent|--prompt-file)
       if [[ -z ${2-} ]]
       then
         usage
@@ -57,6 +66,8 @@ do
         --execution) execution=$2 ;;
         --log) log=$2 ;;
         --session) session=$2 ;;
+        --agent) agent=$2 ;;
+        --prompt-file) prompt_file=$2 ;;
       esac
       shift 2
       ;;
@@ -74,6 +85,13 @@ done
 
 if [[ -z $host || -z $execution || -z $log ]] ||
      { [[ -n $session ]] && (( 0 < $# )); } || { [[ -z $session ]] && (( 0 == $# )); }
+then
+  usage
+  exit 1
+fi
+
+if [[ -n $session && -n $agent$prompt_file ]] || [[ -n $prompt_file && -z $agent ]] ||
+     [[ -n $agent && $agent != claude && $agent != codex ]]
 then
   usage
   exit 1
@@ -235,6 +253,39 @@ fi
 remote_offset=${BASH_REMATCH[1]}
 remote_log=${BASH_REMATCH[2]}
 
+remote_prompt=''
+if [[ -n $prompt_file ]]
+then
+  # shellcheck disable=SC2016 # expanded on the host
+  if ! remote_prompt=$(rssh bash -c "$(printf '%q' 'd=${XDG_STATE_HOME:-$HOME/.local/state}/timvisher/agent-shell/executions/$1 && (umask 077 && mkdir -p -- "$d") && cat > "$d/prompt.md" && printf "%s\n" "$d/prompt.md"')" _ "$(printf '%q' "$execution")" < "$prompt_file") ||
+       [[ -z $remote_prompt ]]
+  then
+    fail "Unable to copy the initial prompt file '${prompt_file}' to '${host}' over ssh."
+    hold
+    exit 1
+  fi
+fi
+
+# Copied by rename, so ntmux3 never reads half of it. Nothing is written
+# when none comes: ntmux3 reports that at its own deadline.
+relay_agent() {
+  local record
+  # shellcheck disable=SC2016 # expanded on the host
+  record=$(rssh bash -s -- "$(printf '%q' "$execution")" "$(( ${TIMVISHER_NTMUX3_AGENT_DEADLINE:-240} ))" 2> /dev/null <<'REMOTE'
+f=${XDG_STATE_HOME:-$HOME/.local/state}/timvisher/ntmux3/executions/$1/agent-shell.json
+end=$(( SECONDS + $2 ))
+until [[ -s $f ]] || (( end <= SECONDS ))
+do
+  sleep 1
+done
+[[ -s $f ]] && cat -- "$f"
+REMOTE
+  ) || return 0
+  jq -e . > /dev/null 2>&1 <<< "$record" || return 0
+  printf '%s\n' "$record" > "${log%/*}/agent-shell.json.$$" &&
+    mv -f -- "${log%/*}/agent-shell.json.$$" "${log%/*}/agent-shell.json"
+}
+
 follow_owner() {
   local startup_deadline deadline line instruction code rc remote_started=''
   startup_deadline=$(( SECONDS + ${TIMVISHER_NTMUX3_REMOTE_STARTUP_DEADLINE:-120} ))
@@ -266,7 +317,9 @@ follow_owner() {
         ;;
       ntmux3_session_ready)
         [[ $(state) == pending ]] || continue
-        ready "$(jq -r '.data.session // empty' <<< "$instruction")"
+        ready "$(jq -r '.data.session // empty' <<< "$instruction")" &&
+          [[ -n $agent ]] &&
+          relay_agent
         ;;
       ntmux3_failed)
         printf '%s\n' "$instruction" >> "$log"
@@ -295,7 +348,16 @@ tail_pid=$!
 follow_owner <&"$tail_fd" 2> /dev/null &
 watch_pid=$!
 
-printf -v remote_command 'export TIMVISHER_NTMUX3_EXECUTION=%q; ntmux3' "$execution"
+printf -v remote_command 'export TIMVISHER_NTMUX3_EXECUTION=%q' "$execution"
+if [[ -n $agent ]]
+then
+  printf -v remote_command '%s TIMVISHER_AGENT_SHELL_AGENT=%q' "$remote_command" "$agent"
+fi
+if [[ -n $remote_prompt ]]
+then
+  printf -v remote_command '%s TIMVISHER_AGENT_SHELL_INITIAL_PROMPT_FILE=%q' "$remote_command" "$remote_prompt"
+fi
+remote_command+='; ntmux3'
 for arg in "$@"
 do
   printf -v remote_command '%s %q' "$remote_command" "$arg"

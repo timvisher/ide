@@ -160,7 +160,16 @@ source ~/.bashrc && session_name=$(ntmux3 --workspace=<ws> -d org/repo/branch)
 
 - `-d` waits for the owner's session and prints the proxy's name
   (`<ws>|<session>`), passing the owner's instructions through on
-  stderr; on failure it kills the proxy.
+  stderr; on failure it kills the proxy. A failed agent (below) leaves
+  the ready proxy and its session in place.
+- An agent works as it does locally (see "Starting an agent-shell in a
+  worktree"): the proxy copies the prompt to the workspace's
+  `agent-shell/executions/<execution>/prompt.md`, runs ntmux3 there with
+  the agent variables, and copies back the `agent-shell.json` the
+  workspace's editor Emacs writes. `-d` then reports
+  `ntmux3_agent_started` or `ntmux3_agent_not_started` as locally, minus
+  `name` and `ref`, which only the workspace's Emacsen know. With
+  `--session` there's no new session, so no agent.
 - Without `-d` you're attached to the pending proxy at once and watch it
   build.
 - `-T` opens a window typing `ntmux3 --workspace=<ws> target`. With `-W`
