@@ -41,7 +41,7 @@ then
   exit 1
 fi
 export TMUX_TMPDIR
-state_home=${XDG_STATE_HOME:-${HOME}/.local/state}
+state_home="${t_dir}/local_state"
 remote_home="${t_dir}/remote_home"
 mkdir -p "$remote_home" "${t_dir}/bin" || exit 1
 
