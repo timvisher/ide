@@ -54,6 +54,15 @@ mock_respond timvisher_ntmux3_remote \
 cat > "${t_dir}/bin/ssh" <<STUB
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> '${t_dir}/ssh.calls'
+if [[ \$* == *' tail -c '* ]]
+then
+  if [[ -t 0 ]]
+  then
+    echo tty >> '${t_dir}/follower.stdin'
+  else
+    echo not-tty >> '${t_dir}/follower.stdin'
+  fi
+fi
 while [[ \$1 == -o ]]
 do
   shift 2
@@ -159,6 +168,14 @@ then
   pass "mosh gets the provider's options and the owner's ntmux3 with the execution id"
 else
   fail "mosh: '${mosh_call}'"
+fi
+
+run_test
+if [[ $(< "${t_dir}/follower.stdin") == not-tty ]]
+then
+  pass "the ssh following the owner's log never reads the pane's tty, which is mosh's"
+else
+  fail "follower stdin: '$(cat "${t_dir}/follower.stdin" 2> /dev/null)'"
 fi
 tmux kill-session -t "$sid"
 

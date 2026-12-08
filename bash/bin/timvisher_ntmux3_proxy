@@ -290,7 +290,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-exec {tail_fd}< <(exec ssh ${ssh_options[@]+"${ssh_options[@]}"} "$dest" "tail -c +$(( remote_offset + 1 )) -F $(printf '%q' "$remote_log")" 2> /dev/null)
+exec {tail_fd}< <(exec ssh ${ssh_options[@]+"${ssh_options[@]}"} "$dest" "tail -c +$(( remote_offset + 1 )) -F $(printf '%q' "$remote_log")" < /dev/null 2> /dev/null)
 tail_pid=$!
 follow_owner <&"$tail_fd" 2> /dev/null &
 watch_pid=$!
