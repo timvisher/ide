@@ -21,7 +21,10 @@ gets a '/merge' comment, and any other is merged with 'gh pr merge', trying
 merge, squash and rebase as the repo allows. It then waits until the PR is
 merged (TIMVISHER_GH_PR_MERGE_POLL_INTERVAL, default 10 seconds;
 TIMVISHER_GH_PR_MERGE_TIMEOUT, default 7200), records the merge and pulls
-the trunk worktree in the background (log: <trunk>/.timvisher_gh/trunk-pull.log).
+the trunk worktree in the background (log: <trunk>/.timvisher_gh/trunk-pull.log),
+retrying a failed pull after a random wait (TIMVISHER_GH_TRUNK_PULL_ATTEMPTS,
+default 5;
+TIMVISHER_GH_TRUNK_PULL_JITTER, the longest wait in seconds, default 3).
 """
 
 MERGE_STATE = """query MergeState($owner: String!, $repo: String!, $number: Int!) {
@@ -147,9 +150,22 @@ def wait_until_merged(target):
         time.sleep(interval)
 
 
-TRUNK_PULL = """printf '%s git pull --ff-only after %s\\n' "$(timvisher_date now -u '+%FT%TZ')" "$3" >> "$2"
-git -C "$1" pull --ff-only >> "$2" 2>&1
-rc=$?
+TRUNK_PULL = """attempts=${TIMVISHER_GH_TRUNK_PULL_ATTEMPTS:-5}
+jitter=${TIMVISHER_GH_TRUNK_PULL_JITTER:-3}
+printf '%s git pull --ff-only after %s\\n' "$(timvisher_date now -u '+%FT%TZ')" "$3" >> "$2"
+for (( attempt = 1; attempt <= attempts; attempt += 1 ))
+do
+  git -C "$1" pull --ff-only >> "$2" 2>&1
+  rc=$?
+  if (( 0 == rc || attempt == attempts ))
+  then
+    break
+  fi
+  delay_ms=$(( RANDOM * jitter * 1000 / 32768 ))
+  printf -v delay '%d.%03d' "$(( delay_ms / 1000 ))" "$(( delay_ms % 1000 ))"
+  printf '%s git pull --ff-only attempt %d of %d exited %d; retrying in %ss\\n' "$(timvisher_date now -u '+%FT%TZ')" "$attempt" "$attempts" "$rc" "$delay" >> "$2"
+  sleep "$delay"
+done
 if (( 0 != rc ))
 then
   timvisher_notify 'timvisher_gh: trunk pull failed' "git pull --ff-only failed in $1; see $2" >> "$2" 2>&1
