@@ -186,7 +186,7 @@ class MergeTest(GhTestCase):
         rc, _ = self.merge()
         self.assertEqual((1, ["timvisher_gh_pr_missing"]), (rc, self.codes()))
 
-    def test_the_trunk_worktree_is_pulled_in_the_background(self):
+    def merge_with_trunk(self, **env):
         git_home = pathlib.Path(os.environ["TIMVISHER_GIT_HOME"])
         feature = git_home / "testuser" / "testrepo" / "feature"
         trunk = git_home / "testuser" / "testrepo" / "main"
@@ -194,15 +194,38 @@ class MergeTest(GhTestCase):
         git("clone", "-q", str(self.remote), str(feature), cwd=self.tmp)
         git("checkout", "-q", "-b", "feature", cwd=feature)
         git("clone", "-q", str(self.remote), str(trunk), cwd=self.tmp)
-        self.assertEqual(0, self.merge(PR, stdin="y\n", cwd=feature)[0], self.err)
+        self.assertEqual(0, self.merge(PR, stdin="y\n", cwd=feature, **env)[0], self.err)
         log = trunk / ".timvisher_gh" / "trunk-pull.log"
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             if log.exists() and "git pull --ff-only exited" in log.read_text():
                 break
             time.sleep(0.05)
-        self.assertIn(f"git pull --ff-only after {PR}", log.read_text())
-        self.assertIn("git pull --ff-only exited 0", log.read_text())
+        return log.read_text()
+
+    def test_the_trunk_worktree_is_pulled_in_the_background(self):
+        log = self.merge_with_trunk()
+        self.assertIn(f"git pull --ff-only after {PR}", log)
+        self.assertIn("git pull --ff-only exited 0", log)
+
+    def test_a_failed_trunk_pull_is_retried(self):
+        real_git = (self.github.bin / "git").resolve()
+        failed = self.tmp / "pull-failed"
+        shim = self.github.bin / "git"
+        shim.unlink()
+        shim.write_text(f"""#!/usr/bin/env bash
+if [[ " $* " == *" pull "* && ! -e {failed} ]]
+then
+  touch {failed}
+  printf 'error: cannot lock ref\\n' >&2
+  exit 1
+fi
+exec {real_git} "$@"
+""")
+        shim.chmod(0o755)
+        log = self.merge_with_trunk(TIMVISHER_GH_TRUNK_PULL_JITTER="0")
+        self.assertIn("git pull --ff-only attempt 1 of 5 exited 1; retrying in 0.000s", log)
+        self.assertIn("git pull --ff-only exited 0", log)
 
 
 if __name__ == "__main__":
