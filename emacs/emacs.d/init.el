@@ -750,6 +750,8 @@ Returns pbcopy's process, if one was started."
   t
   "Whether or not to automatically open a magit-status buffer on startup")
 
+(load (expand-file-name "timvisher-magit-push-hooks" user-emacs-directory) nil t)
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;; Customize
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
