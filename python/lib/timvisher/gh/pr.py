@@ -28,6 +28,8 @@ Usage: timvisher_gh [-C <path>] pr [fetch|pull|push|edit] [<target>] [options]
   pr release          merge, then run the merge post-hooks (see 'pr release --help')
   pr close            close the PR; 'already closed' when it is (see 'pr close --help')
   pr reopen           reopen a closed PR; 'already open' when it is
+  pr hooks push post  run the push post-hooks for a branch pushed some other way
+                      (see 'pr hooks --help')
 
 Options: --plan, --ours, --theirs, --merge, --open, --draft, --ready-for-review,
          --base <branch>
@@ -36,6 +38,14 @@ Options: --plan, --ours, --theirs, --merge, --open, --draft, --ready-for-review,
 later pushes.
 
 The source is <toplevel>/pr.md: the title on line 1, the body from line 3.
+"""
+
+HOOKS_USAGE = """\
+Usage: timvisher_gh [-C <path>] pr hooks push post
+
+Run the push post-hooks for the worktree's open PR, as 'pr push' does after
+pushing, for a branch pushed some other way, such as from magit. It pushes
+nothing. With no open PR for the worktree's branch there is nothing to run.
 """
 
 MARK_READY = ("mutation MarkPullRequestReadyForReview($id: ID!) { markPullRequestReadyForReview(input: "
@@ -323,6 +333,50 @@ def _conversation_items(opened, pr_id, viewer):
     return items
 
 
+def _nothing_to_hook(context, why):
+    aictl.info(code="timvisher_gh_pr_hooks_none", message=f"{why}, so there are no push hooks to run.",
+               reason=f"pr hooks runs only for the open PR of {context.toplevel}'s branch.")
+    return 0
+
+
+def _run_hooks(context, args):
+    if args[:1] in (["-h"], ["--help"]):
+        sys.stdout.write(HOOKS_USAGE)
+        return 0
+    if args != ["push", "post"]:
+        usage(f"pr hooks: unsupported '{' '.join(args)}'", "Usage: timvisher_gh [-C <path>] pr hooks push post")
+    if context is None:
+        fail("timvisher_gh_target_none", "pr hooks needs a worktree.",
+             suggestions=["Run it in the PR's worktree, or with -C <worktree>"])
+    opened = state.open_state()
+    try:
+        store.exporting(opened, lambda object_id: record.record(opened.db, object_id), nouns.now)
+        found = targets.resolve("pr", None, context=context, db=opened.db, browser_fallback=False)
+        if found is None or found.kind == "source":
+            return _nothing_to_hook(context, f"There's no PR for {context.toplevel}")
+        with opened.write():
+            object_id = fetch.Fetcher(opened, nouns.now()).pr(found.owner, found.repo, found.number,
+                                                              conversation=False)
+        raw = json.loads(opened.db.execute("SELECT payload FROM raw WHERE object_id = ?", (object_id,)).fetchone()[0])
+        url = raw["html_url"]
+        if raw["state"] != "open":
+            return _nothing_to_hook(context, f"{url} is {raw['state']}")
+        if not _is_worktree_pr(context, opened, object_id):
+            return _nothing_to_hook(context, f"{url} isn't for {context.toplevel}'s branch")
+        source_file = store.store_file(opened.db, object_id)
+        pr_hooks = hooks.Hooks(repo=f"{found.owner}/{found.repo}", worktree=context.toplevel, pr_url=url,
+                               title=lambda: parse_source(source_file.read_text(encoding="utf-8"))["title"]
+                               if source_file.exists() else raw["title"],
+                               state_dir=source_file.parent)
+        return 0 if pr_hooks.post("push") else ERROR
+    except fetch.NotFound as missing:
+        fail("timvisher_gh_not_found", f"GitHub has no such PR ({missing}).",
+             suggestions=["Check that your gh account can see the repository"])
+    finally:
+        opened.close()
+    return ERROR
+
+
 def run(context, args):
     os.environ.pop("TIMVISHER_GIT_PUSH_GRANT", None)
     if _agent() and args[:1] in (["ready"], ["merge"], ["release"]):
@@ -339,6 +393,8 @@ def run(context, args):
         return merge.release(context, args[1:])
     if args[:1] in (["close"], ["reopen"]):
         return close.run("pr", args[0], context, args[1:])
+    if args[:1] == ["hooks"]:
+        return _run_hooks(context, args[1:])
     parsed = parse(args)
     if parsed is None:
         return 0

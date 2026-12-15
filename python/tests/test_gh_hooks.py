@@ -187,5 +187,39 @@ class HooksTest(GhTestCase):
         self.assertEqual("python/bin/timvisher_gh.config", "/".join(core.parts[-3:]))
         self.assertEqual(pathlib.Path.home() / ".config/timvisher/ide/python/bin/timvisher_gh.config", ext)
 
+    def test_pr_hooks_runs_only_the_post_hooks_for_a_branch_pushed_elsewhere(self):
+        self.create()
+        self.new_commit()
+        git("push", "-q", "origin", "feature", cwd=self.work)
+        self.hook(self.core, "orgs/testuser/pr/push/pre.d/10-gate")
+        self.hook(self.ext, "orgs/testuser/pr/push/post.d/10-after")
+        rc, out = self.pr("hooks", "push", "post")
+        self.assertEqual((0, ""), (rc, out), self.err)
+        self.assertEqual(["10-after"], self.ran())
+        head = git("rev-parse", "HEAD", cwd=self.work)
+        self.assertIn(f"phase=push hook=post url={PR1} head={head} ", self.log.read_text())
+
+    def test_pr_hooks_without_a_pr_runs_nothing(self):
+        self.hook(self.core, "orgs/testuser/pr/push/post.d/10-after")
+        rc, _ = self.pr("hooks", "push", "post")
+        self.assertEqual(0, rc, self.err)
+        self.assertEqual([], self.ran())
+        self.assertIn("timvisher_gh_pr_hooks_none", self.err)
+
+    def test_pr_hooks_skips_a_closed_pr(self):
+        self.github.add_pull(REPO, 5, head="feature", state="closed")
+        self.github._update(lambda s: s["responses"].clear())
+        self.github.respond(["pr", "list"], stdout='[{"number": 5, "state": "CLOSED"}]')
+        self.hook(self.core, "orgs/testuser/pr/push/post.d/10-after")
+        rc, _ = self.pr("hooks", "push", "post")
+        self.assertEqual(0, rc, self.err)
+        self.assertEqual([], self.ran())
+        self.assertIn("is closed", self.err)
+
+    def test_pr_hooks_accepts_only_push_post(self):
+        rc, _ = self.pr("hooks", "ready", "pre")
+        self.assertEqual(2, rc)
+
+
 if __name__ == "__main__":
     unittest.main()
