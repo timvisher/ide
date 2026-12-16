@@ -3202,7 +3202,9 @@ Subcommands
 
   worktree gc [options] [<target>...]
     Remove merged worktrees, archiving workflow files first.  A worktree
-    containing .timvisher_dev_ci/protected is never removed.
+    containing .timvisher_dev_ci/protected is never removed, nor is one
+    with uncommitted changes (tracked edits or untracked files git does
+    not ignore); those are reported as Dirty and kept.
     Any other 'worktree' invocation passes through to git.
 
   worktree landed [--merge-ref <commit>] [<path>]
@@ -4495,6 +4497,22 @@ worktree_gc__is_pinned() {
   [[ -e $1/.timvisher_dev_ci/protected ]]
 }
 
+# Removal keeps --force rather than leaning on git's own clean check:
+# without it git also refuses any worktree holding a submodule, so gc
+# checks cleanliness itself and forces only what it found clean.
+worktree_gc__dirty_count() {
+  local status
+  status=$(git -C "$1" status --porcelain 2>/dev/null) || return 1
+  if [[ -z $status ]]
+  then
+    printf 0
+    return 0
+  fi
+  local -a lines
+  readarray -t lines <<<"$status"
+  printf '%d' "${#lines[@]}"
+}
+
 # Collect dev_ci active worktree paths that should be protected from gc.
 # Delegates to timvisher_dev_ci worktrees active.
 # Populates the associative array whose name is passed as $1.
@@ -5088,6 +5106,19 @@ worktree_gc() {
       fi
 
       if [[ -n $remove_kind ]]; then
+        local dirty_count
+        if ! dirty_count=$(worktree_gc__dirty_count "$wt_path")
+        then
+          warn "Couldn't read the status of %s; keeping it" "$wt_rel"
+          continue
+        fi
+        if (( 0 < dirty_count ))
+        then
+          info "Dirty: %s (%d uncommitted change(s); %s otherwise)" \
+            "$wt_rel" "$dirty_count" "$remove_kind"
+          continue
+        fi
+
         if (( ! found_any )); then
           info "--- %s ---" "$label"
           found_any=1
@@ -5173,6 +5204,12 @@ worktree_gc() {
     entry="${to_remove[i]}"
     local trunk="${entry%%|*}"
     local wt="${entry#*|}"
+    local dirty_count
+    if ! dirty_count=$(worktree_gc__dirty_count "$wt") || (( 0 < dirty_count ))
+    then
+      warn "Keeping %s: it has uncommitted changes now" "${archive_labels[i]}"
+      continue
+    fi
     if (( 0 < archive_counts[i] )); then
       if ! worktree_gc__do_archive "$wt"; then
         error "Archive failed for %s — skipping removal" "${archive_labels[i]}"
