@@ -832,9 +832,9 @@ Returns pbcopy's process, if one was started."
         dockerfile-mode eat edit-indirect expand-region fixme-mode forge
         go-mode htmlize ido-ubiquitous ido-vertical-mode inheritenv
         jq-mode langtool magit markdown-mode org-contrib orgit
-        outline-indent ox-slack paredit polymode projectile
-        protobuf-mode sed-mode smex swift-mode terraform-mode
-        typescript-mode vterm websocket xclip yaml-mode))
+        outline-indent ox-slack paredit polymode projectile protobuf-mode
+        sed-mode smex swift-mode terraform-mode typescript-mode vterm
+        websocket xclip yaml-mode))
  '(package-vc-selected-packages
    '((claude-code :url "https://github.com/stevemolitor/claude-code.el")
      (monet :url "https://github.com/stevemolitor/monet")))
