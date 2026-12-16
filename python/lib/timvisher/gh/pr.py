@@ -459,6 +459,7 @@ def run(context, args):
         if verb == "fetch":
             print(url)
             return 0
+        store.check_links(opened.db, object_id)
         if verb in ("pull", "sync"):
             with perf.phase("pull_conversation"):
                 items = _conversation_items(opened, object_id, viewer)

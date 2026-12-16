@@ -74,6 +74,29 @@ class PrTest(GhTestCase):
         self.assertEqual(0, self.pr("push")[0])
         self.assertEqual([], [c for c in self.github.calls[mark:] if c.get("method") == "PATCH"])
 
+    def test_push_refuses_a_pr_md_that_no_longer_links_to_the_store(self):
+        self.create()
+        source = self.work / "pr.md"
+        source.unlink()
+        source.write_text("New title\n\nNew body\n")
+        git("commit", "-q", "--allow-empty", "-m", "more", cwd=self.work)
+        pushed = git("rev-parse", "feature", cwd=self.remote)
+        mark = len(self.github.calls)
+        rc, _ = self.pr("push")
+        self.assertNotEqual(0, rc)
+        self.assertIn("timvisher_gh_source_unlinked", self.codes())
+        self.assertEqual([], [c for c in self.github.calls[mark:] if c.get("method") == "PATCH"])
+        self.assertEqual(("Title", pushed), (self.pull_state()["title"], git("rev-parse", "feature", cwd=self.remote)))
+        self.assertEqual("New title\n\nNew body\n", source.read_text())
+
+    def test_push_relinks_an_identical_pr_md_copy(self):
+        self.create()
+        source = self.work / "pr.md"
+        source.unlink()
+        source.write_text("Title\n\nBody\n")
+        self.assertEqual(0, self.pr("push")[0], self.err)
+        self.assertTrue(source.is_symlink())
+
     def test_draft_and_base_flags_are_kept_as_source_state(self):
         self.create()
         git("push", "-q", "origin", "HEAD:refs/heads/dev", cwd=self.work)
