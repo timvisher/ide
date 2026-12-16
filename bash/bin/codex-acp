@@ -14,8 +14,6 @@ bin_dir=$(dirname "$(realpath "${BASH_SOURCE[0]}")") ||
 source "$bin_dir/../ai/agents.bash" ||
   die "Couldn't source agents.bash"
 
-export OPENAI_API_KEY="${OPENAI_API_KEY:-op://Private/OpenAI API Secret Key/credential}"
-
 export TIMVISHER_CODEX=true
 
 config_dir=${XDG_CONFIG_HOME:-${HOME}/.config}/timvisher/ide

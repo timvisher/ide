@@ -32,7 +32,7 @@ home=$tmpdir/home
 overlay=$home/.config/timvisher/ide/bash
 mkdir -p "$overlay" "$home/.functions" || exit 1
 
-printf 'order="${order-} ai"\n' > "$home/.functions/ai.bash"
+printf 'order="${order-} core"\n' > "$home/.functions/core.bash"
 
 run_bashrc() {
   timvisher_tests_with_home "$home" bash -c '
@@ -43,13 +43,13 @@ run_bashrc() {
 }
 
 check 'no bashrc_early: core init runs as before' \
-      'order=[ai] HISTSIZE=[500000] stop=[unset]' \
+      'order=[core] HISTSIZE=[500000] stop=[unset]' \
       "$(run_bashrc)"
 
 printf 'order="${order-} early"\n' > "$overlay/bashrc_early"
 
-check 'bashrc_early runs once, before ~/.functions/ai.bash, and init goes on' \
-      'order=[early ai] HISTSIZE=[500000] stop=[unset]' \
+check 'bashrc_early runs once, before ~/.functions, and init goes on' \
+      'order=[early core] HISTSIZE=[500000] stop=[unset]' \
       "$(run_bashrc)"
 
 printf 'order="${order-} early"\ntimvisher_ide_bashrc_stop=1\n' > "$overlay/bashrc_early"

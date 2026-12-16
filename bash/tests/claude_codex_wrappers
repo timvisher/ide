@@ -89,27 +89,19 @@ else
   fail "codex does not set TIMVISHER_CODEX"
 fi
 
-# Test 5: claude does not export ANTHROPIC_API_KEY
+# Test 5: no wrapper supplies an Anthropic or OpenAI API key
 run_test
-if ! grep -q '^[[:space:]]*export ANTHROPIC_API_KEY' "$bin_dir/claude"
+key_refs=$(grep -l -e ANTHROPIC_API_KEY -e OPENAI_API_KEY -e 'op://' "$bin_dir"/{claude,codex,claude-agent-acp,codex-acp})
+if [[ -z $key_refs ]]
 then
-  pass "claude does not export ANTHROPIC_API_KEY"
+  pass "no wrapper supplies an API key"
 else
-  fail "claude exports ANTHROPIC_API_KEY, which bypasses the AI gateway"
-fi
-
-# Test 6: codex uses OPENAI_API_KEY with op:// fallback
-run_test
-if grep -q 'OPENAI_API_KEY.*op://Private' "$bin_dir/codex"
-then
-  pass "codex uses OPENAI_API_KEY with op:// fallback"
-else
-  fail "codex missing OPENAI_API_KEY setup"
+  fail "wrappers supply an API key, which bypasses the AI gateway: $key_refs"
 fi
 
 # Tests 7-12 run the wrappers against a fake PATH: wrap/ holds them the
 # way ~/bin does, real/ a stand-in for the real tool that prints what it
-# got, tools/ a bash and (when a test asks) a fake op and brew. No system
+# got, tools/ a bash, a brew and (when a test asks) a fake op. No system
 # directory that could hold a real codex, claude or op is on it.
 wrap_fixture=$(mktemp -d)
 trap '[[ -z $fixture_home ]] || rm -rf "$fixture_home"; rm -rf "$wrap_fixture"' EXIT
@@ -195,76 +187,51 @@ done
 
 enable_real claude codex
 
-# Test 8: without op, the op:// default is dropped and the real tool runs
-# directly with the wrapper's args.
+# Test 8: the real tool runs with the wrapper's args, and a key inherited
+# from the caller's environment does not reach it.
 for tool in claude codex
 do
   run_test
-  wrap_env=()
+  wrap_env=(ANTHROPIC_API_KEY=sk-inherited OPENAI_API_KEY=sk-inherited)
   run_wrapper "$tool" a 'b c'
   if (( wrap_rc == 0 )) &&
        [[ $wrap_out == *"real $tool args=a b c"* ]] &&
        [[ $wrap_out == *"key="* ]] &&
-       [[ $wrap_out != *"key=op://"* ]]
+       [[ $wrap_out != *sk-inherited* ]]
   then
-    pass "$tool runs the real binary without op, dropping op:// references"
+    pass "$tool runs the real binary without an inherited API key"
   else
-    fail "$tool without op (rc $wrap_rc): $wrap_out"
+    fail "$tool with an inherited key (rc $wrap_rc): $wrap_out"
   fi
 done
 
 mv "$wrap_fixture/op.disabled" "$wrap_fixture/tools/op"
 
-# Test 9: with op installed, codex's op:// default goes through op run,
-# and claude, which has no op:// default, runs the real binary directly.
-run_test
-wrap_env=()
-run_wrapper codex x
-if (( wrap_rc == 0 )) &&
-     [[ $wrap_out == *"op argv=run --no-masking -- "*"/real/codex x"* ]] &&
-     [[ $wrap_out == *"real codex args=x"* ]]
-then
-  pass "codex resolves op:// references through op run --no-masking"
-else
-  fail "codex with op (rc $wrap_rc): $wrap_out"
-fi
-
-run_test
-wrap_env=()
-run_wrapper claude x
-if (( wrap_rc == 0 )) && [[ $wrap_out != *"op argv="* && $wrap_out == *"real claude args=x"* ]]
-then
-  pass "claude runs the real binary without op run when it has no op:// default"
-else
-  fail "claude with op (rc $wrap_rc): $wrap_out"
-fi
-
-# Test 10: with op installed but real values in the environment, op is
-# skipped.
+# Test 9: with op installed, the real tool still runs directly.
 for tool in claude codex
 do
   run_test
-  wrap_env=(ANTHROPIC_API_KEY=sk-real OPENAI_API_KEY=sk-real)
-  run_wrapper "$tool" y
-  if (( wrap_rc == 0 )) && [[ $wrap_out != *"op argv="* && $wrap_out == *"real $tool args=y"* ]]
+  wrap_env=()
+  run_wrapper "$tool" x
+  if (( wrap_rc == 0 )) && [[ $wrap_out != *"op argv="* && $wrap_out == *"real $tool args=x"* ]]
   then
-    pass "$tool skips op run when no variable holds an op:// reference"
+    pass "$tool runs the real binary without op run"
   else
-    fail "$tool ran op with no op:// references (rc $wrap_rc): $wrap_out"
+    fail "$tool with op (rc $wrap_rc): $wrap_out"
   fi
 done
 
 # Test 11: a wrapper that ends up running itself again is an error the
 # first time. "launch" runs the codex wrapper from a bash whose pid is
 # recorded as the last agent-wrapper exec (exec: as that pid; child: as its
-# direct child, the way op run starts the tool).
+# direct child).
 # shellcheck disable=SC2016 # the bash -c script expands its own args
 launch() {
   local how=$1 recorded=$2
   shift 2
-  env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY -u TIMVISHER_REAL_BIN_SKIP \
+  env -u TIMVISHER_REAL_BIN_SKIP \
     PATH="$wrap_fixture/wrap:$wrap_fixture/real:$wrap_fixture/tools:/usr/bin:/bin" \
-    TIMVISHER_SKIP_CONNECTIVITY_GATE=1 OPENAI_API_KEY=sk-real ANTHROPIC_API_KEY=sk-real \
+    TIMVISHER_SKIP_CONNECTIVITY_GATE=1 \
     bash -c 'how=$1 recorded=$2; shift 2
       [[ $recorded == self ]] && recorded=$$
       export TIMVISHER_AGENT_WRAPPER_EXEC="$recorded:$1"
@@ -284,21 +251,9 @@ do
   fi
 done
 
-# Grandchildren: through a process named op (an op shim's 'op run') it's
-# a loop; through a shell (a nested agent the real tool started) it isn't.
-# The trailing ': ' keeps bash -c from exec'ing the wrapper in its place.
-cp "$(command -v bash)" "$wrap_fixture/tools/op"
-run_test
-# shellcheck disable=SC2016 # the inner bash expands $0
-out=$(launch child self codex "$wrap_fixture/tools/op" -c '"$0" z; :' "$wrap_fixture/wrap/codex")
-if [[ $out == *"ran itself again"* && $out != *"real codex args"* ]]
-then
-  pass "codex re-entered through an op the exec'd pid started is an error at once"
-else
-  fail "codex re-entry through op not caught: $out"
-fi
-rm -f "$wrap_fixture/tools/op"
-
+# A grandchild through a shell (a nested agent the real tool started)
+# isn't a loop. The trailing ': ' keeps bash -c from exec'ing the wrapper
+# in its place.
 run_test
 # shellcheck disable=SC2016 # the inner bash expands $0
 out=$(launch child self codex bash -c '"$0" z; :' "$wrap_fixture/wrap/codex")
@@ -335,10 +290,10 @@ mkdir -p "$acp_home/timvisher-dd/claude-agent-acp/dev/dist"
 printf 'console.log("acp " + process.argv.slice(2).join(" "))\n' > "$acp_home/timvisher-dd/claude-agent-acp/dev/dist/index.js"
 ln -sf "$bin_dir/claude-agent-acp" "$wrap_fixture/wrap/claude-agent-acp"
 node_dir=$(dirname "$(command -v node)")
-acp_out=$(env -u ANTHROPIC_API_KEY -u TIMVISHER_AGENT_WRAPPER_EXEC ANTHROPIC_API_KEY=sk-real TIMVISHER_SKIP_CONNECTIVITY_GATE=1 \
+acp_out=$(env -u TIMVISHER_AGENT_WRAPPER_EXEC TIMVISHER_SKIP_CONNECTIVITY_GATE=1 \
   TIMVISHER_GIT_HOME="$acp_home" PATH="$wrap_fixture/wrap:$node_dir:$wrap_fixture/tools:/usr/bin:/bin" \
   "$wrap_fixture/wrap/claude-agent-acp" --x 2>&1)
-missing_out=$(env -u ANTHROPIC_API_KEY -u TIMVISHER_AGENT_WRAPPER_EXEC ANTHROPIC_API_KEY=sk-real TIMVISHER_SKIP_CONNECTIVITY_GATE=1 \
+missing_out=$(env -u TIMVISHER_AGENT_WRAPPER_EXEC TIMVISHER_SKIP_CONNECTIVITY_GATE=1 \
   TIMVISHER_GIT_HOME="$wrap_fixture/nowhere" PATH="$wrap_fixture/wrap:$node_dir:$wrap_fixture/tools:/usr/bin:/bin" \
   "$wrap_fixture/wrap/claude-agent-acp" --x 2>&1)
 if [[ $acp_out == *"acp --x"* && $missing_out == *"No claude-agent-acp build at"* ]]
