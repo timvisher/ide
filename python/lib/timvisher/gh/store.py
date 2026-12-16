@@ -3,6 +3,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import unicodedata
 
@@ -224,12 +225,43 @@ def backfill(db, object_id, fetch=None):
             values = fetch()
         _write_atomic(target, source_text(_row(db, object_id)["kind"], values))
         restored.append(target)
-    for (path,) in db.execute("SELECT path FROM authored WHERE object_id = ?", (object_id,)).fetchall():
-        link = pathlib.Path(path)
-        if not os.path.lexists(link):
+    check_links(db, object_id)
+    for link in _authored(db, object_id):
+        if not os.path.exists(link) or not _same(link, target):
             _link(link, target)
             restored.append(link)
     return restored
+
+
+def _authored(db, object_id):
+    return [pathlib.Path(path) for (path,) in
+            db.execute("SELECT path FROM authored WHERE object_id = ?", (object_id,)).fetchall()]
+
+
+# Refused rather than adopted: once the link breaks, a pull can still write
+# GitHub's changes into the store file, so neither copy is known to be the
+# newer one.
+def check_links(db, object_id):
+    target = store_file(db, object_id)
+    if not target.exists():
+        return
+    for link in _authored(db, object_id):
+        if os.path.exists(link) and not _same(link, target) and link.read_bytes() != target.read_bytes():
+            _unlinked(link, target)
+
+
+def _unlinked(link, target):
+    quoted_link, quoted_target = shlex.quote(str(link)), shlex.quote(str(target))
+    fail("timvisher_gh_source_unlinked",
+         f"'{link}' no longer links to its store file '{target}', and the two differ, so timvisher_gh "
+         "publishes neither.",
+         reason="timvisher_gh publishes the store file. sed -i and editors' atomic saves replace the symlink "
+                "with a regular file, so edits made that way never reach the store.",
+         suggestions=[f"Keep the worktree's copy: 'cp {quoted_link} {quoted_target} && "
+                      f"ln -sf {quoted_target} {quoted_link}', then rerun",
+                      f"Or keep the store's copy: 'ln -sf {quoted_target} {quoted_link}', then rerun",
+                      f"To keep the link, edit {quoted_target} itself rather than the link with sed -i or an "
+                      "editor's atomic save"])
 
 
 def archive(db, object_id, now):

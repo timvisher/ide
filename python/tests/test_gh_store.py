@@ -127,6 +127,47 @@ class StoreTest(unittest.TestCase):
         self.assertEqual([], store.backfill(self.db, "PR_7", fetch=self.fail))
         self.assertEqual("edited\n", target.read_text())
 
+    def promoted(self):
+        self.add_pr()
+        source = self.work / "pr.md"
+        source.write_text("Title\n\nBody\n")
+        with self.state.write() as db:
+            return source, store.promote(db, "PR_7", source)
+
+    def test_backfill_refuses_a_link_replaced_by_a_differing_file(self):
+        source, target = self.promoted()
+        source.unlink()
+        source.write_text("Edited\n\nBody\n")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(Exit):
+            store.backfill(self.db, "PR_7", fetch=self.fail)
+        self.assertEqual(("Title\n\nBody\n", "Edited\n\nBody\n"), (target.read_text(), source.read_text()))
+        self.assertFalse(source.is_symlink())
+        self.assertIn("timvisher_gh_source_unlinked", stderr.getvalue())
+
+    def test_backfill_refuses_a_link_to_a_differing_file_elsewhere(self):
+        source, target = self.promoted()
+        elsewhere = self.work / "elsewhere.md"
+        elsewhere.write_text("Other\n")
+        source.unlink()
+        source.symlink_to(elsewhere)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(Exit):
+            store.backfill(self.db, "PR_7", fetch=self.fail)
+        self.assertEqual(elsewhere, source.resolve())
+        self.assertIn("timvisher_gh_source_unlinked", stderr.getvalue())
+
+    def test_backfill_relinks_an_identical_copy_and_a_dangling_link(self):
+        source, target = self.promoted()
+        source.unlink()
+        source.write_text("Title\n\nBody\n")
+        self.assertEqual([source], store.backfill(self.db, "PR_7", fetch=self.fail))
+        self.assertEqual(target, source.resolve())
+        source.unlink()
+        source.symlink_to(self.work / "gone.md")
+        self.assertEqual([source], store.backfill(self.db, "PR_7", fetch=self.fail))
+        self.assertEqual(target, source.resolve())
+
     def test_an_upstream_deletion_archives_the_object_and_its_children(self):
         self.add_thread()
         source = self.work / "reply.md"
