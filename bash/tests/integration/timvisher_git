@@ -2544,7 +2544,7 @@ case ${2##*/} in
 esac
 FAKE
 chmod +x "$gc_bin/timvisher_gh"
-for gc_name in unpinned pinned frozen legacy recent open reused attached
+for gc_name in unpinned pinned frozen legacy recent open reused attached modified untracked
 do
   gc_wt="$gc_live/gcorg/gcrepo/$gc_name"
   "$test_git" -C "$gc_cache" worktree add -b "$gc_name" "$gc_wt" "origin/$gc_trunk" >/dev/null 2>&1
@@ -2561,6 +2561,13 @@ mkdir -p "$gc_live/gcorg/gcrepo/pinned/.timvisher_dev_ci"
 mkdir -p "$gc_protect/gcorg/gcrepo/frozen" "$gc_protect/gcorg/gcrepo/legacy"
 : > "$gc_protect/gcorg/gcrepo/frozen/frozen"
 : > "$gc_protect/gcorg/gcrepo/legacy/keep"
+printf 'tracked\n' > "$gc_live/gcorg/gcrepo/modified/tracked.txt"
+"$test_git" -C "$gc_live/gcorg/gcrepo/modified" add tracked.txt >/dev/null 2>&1
+GIT_AUTHOR_DATE=2019-01-01T00:00:00Z GIT_COMMITTER_DATE=2019-01-01T00:00:00Z \
+  "$test_git" -C "$gc_live/gcorg/gcrepo/modified" -c user.email=t@t -c user.name=t -c core.hooksPath=/dev/null \
+  commit -m 'tracked file' >/dev/null 2>&1
+printf 'edited\n' >> "$gc_live/gcorg/gcrepo/modified/tracked.txt"
+printf 'notes\n' > "$gc_live/gcorg/gcrepo/untracked/notes.txt"
 
 # Unix socket paths are limited to ~104 bytes on macOS, which a path
 # under $TMPDIR can exceed, so the tmux sockets live under /tmp.
@@ -2628,7 +2635,7 @@ else
   fail "worktree gc should reap by timvisher_gh's merged state: ${gc_out}"
 fi
 
-for gc_name in pinned frozen legacy recent open reused attached
+for gc_name in pinned frozen legacy recent open reused attached modified untracked
 do
   run_test
   if [[ $gc_out =~ MERGED[^$'\n']*" ${gc_name} " ]]
@@ -2645,6 +2652,15 @@ then
   pass "worktree gc reports the pinned worktree it skipped"
 else
   fail "worktree gc did not report the pinned worktree: ${gc_out}"
+fi
+
+run_test
+if [[ $gc_out == *'Dirty: gcorg/gcrepo/modified (1 uncommitted change(s); MERGED otherwise)'* &&
+      $gc_out == *'Dirty: gcorg/gcrepo/untracked (1 uncommitted change(s); MERGED otherwise)'* ]]
+then
+  pass "worktree gc reports the dirty worktrees it kept and what it would otherwise do"
+else
+  fail "worktree gc did not report the dirty worktrees: ${gc_out}"
 fi
 
 run_test
@@ -2706,6 +2722,53 @@ then
   pass "worktree gc leaves a worktree with an attached tmux client in place"
 else
   fail "worktree gc removed the attached worktree: ${gc_out}"
+fi
+
+run_test
+if [[ $(< "$gc_live/gcorg/gcrepo/modified/tracked.txt") == $'tracked\nedited' &&
+      $(< "$gc_live/gcorg/gcrepo/untracked/notes.txt") == notes ]]
+then
+  pass "worktree gc leaves dirty worktrees and their changes in place"
+else
+  fail "worktree gc removed a dirty worktree or its changes: ${gc_out}"
+fi
+
+gc_late="$gc_live/gcorg/gcrepo/late"
+"$test_git" -C "$gc_cache" worktree add -b late "$gc_late" "origin/$gc_trunk" >/dev/null 2>&1
+mkdir -p "$gc_late/.timvisher_gh"
+ln -s "$gc_base/store" "$gc_late/.timvisher_gh/pr"
+gc_race_log="$gc_base/race.log"
+: > "$gc_race_log"
+# shellcheck disable=SC2034
+(
+  gc_waited=0
+  until grep -q 'Proceed?' "$gc_race_log" || (( 600 < gc_waited ))
+  do
+    sleep 0.1
+    (( gc_waited += 1 ))
+  done
+  printf 'late\n' > "$gc_late/late.txt"
+  echo y
+) | (
+  repo_trunks_dir=$gc_trunks
+  live_repo_dir=$gc_live
+  worktree_gc__protect_dir=$gc_protect
+  worktree_gc__archive_dir="$gc_base/archives"
+  worktree_gc__low_disk=$gc_low_disk
+  timvisher_logging_log_level=INFO
+  TIMVISHER_DEV_CI_REGISTRY="$gc_base/no-registry" TIMVISHER_GIT_TRUNKS_DIR=$gc_trunks \
+    TMUX_TMPDIR=$gc_tmux_tmpdir PATH="$gc_bin:$PATH" worktree_gc > "$gc_race_log" 2>&1
+)
+gc_out=$(< "$gc_race_log")
+
+run_test
+if [[ $gc_out =~ MERGED[^$'\n']*' late ' &&
+      $gc_out == *'Keeping gcorg/gcrepo/late: it has uncommitted changes now'* &&
+      $(< "$gc_late/late.txt") == late ]]
+then
+  pass "worktree gc keeps a worktree that picked up changes after it was listed"
+else
+  fail "worktree gc removed a worktree dirtied after listing: ${gc_out}"
 fi
 
 rm -rf -- "$gc_sockets"
