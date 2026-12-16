@@ -927,8 +927,7 @@ hand) keeps it under its existing name."
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (defvar timvisher-op-environment-references
-  '(("OPENAI_API_KEY" . "op://Private/OpenAI API Secret Key/credential")
-    ("ANTHROPIC_API_KEY" . "op://Private/Anthropic API Key/credential"))
+  '()
   "Environment variables agent-shell's agents read, and their 1Password references.
 
 A variable rather than a constant so system extensions can append

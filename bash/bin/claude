@@ -14,7 +14,7 @@ bin_dir=$(dirname "$(realpath "${BASH_SOURCE[0]}")") ||
 source "$bin_dir/../ai/agents.bash" ||
   die "Couldn't source agents.bash"
 
-export ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-op://Private/Anthropic API Key/credential}"
+# export ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-op://Private/Anthropic API Key/credential}"
 export CLAUDE_CODE_DISABLE_SUBSTITUTION_RM_PROMPT=1
 
 export TIMVISHER_CLAUDE=true

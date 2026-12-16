@@ -89,13 +89,13 @@ else
   fail "codex does not set TIMVISHER_CODEX"
 fi
 
-# Test 5: claude uses ANTHROPIC_API_KEY with op:// fallback
+# Test 5: claude does not export ANTHROPIC_API_KEY
 run_test
-if grep -q 'ANTHROPIC_API_KEY.*op://Private' "$bin_dir/claude"
+if ! grep -q '^[[:space:]]*export ANTHROPIC_API_KEY' "$bin_dir/claude"
 then
-  pass "claude uses ANTHROPIC_API_KEY with op:// fallback"
+  pass "claude does not export ANTHROPIC_API_KEY"
 else
-  fail "claude missing ANTHROPIC_API_KEY setup"
+  fail "claude exports ANTHROPIC_API_KEY, which bypasses the AI gateway"
 fi
 
 # Test 6: codex uses OPENAI_API_KEY with op:// fallback
@@ -215,21 +215,29 @@ done
 
 mv "$wrap_fixture/op.disabled" "$wrap_fixture/tools/op"
 
-# Test 9: with op installed, the op:// default goes through op run.
-for tool in claude codex
-do
-  run_test
-  wrap_env=()
-  run_wrapper "$tool" x
-  if (( wrap_rc == 0 )) &&
-       [[ $wrap_out == *"op argv=run --no-masking -- "*"/real/$tool x"* ]] &&
-       [[ $wrap_out == *"real $tool args=x"* ]]
-  then
-    pass "$tool resolves op:// references through op run --no-masking"
-  else
-    fail "$tool with op (rc $wrap_rc): $wrap_out"
-  fi
-done
+# Test 9: with op installed, codex's op:// default goes through op run,
+# and claude, which has no op:// default, runs the real binary directly.
+run_test
+wrap_env=()
+run_wrapper codex x
+if (( wrap_rc == 0 )) &&
+     [[ $wrap_out == *"op argv=run --no-masking -- "*"/real/codex x"* ]] &&
+     [[ $wrap_out == *"real codex args=x"* ]]
+then
+  pass "codex resolves op:// references through op run --no-masking"
+else
+  fail "codex with op (rc $wrap_rc): $wrap_out"
+fi
+
+run_test
+wrap_env=()
+run_wrapper claude x
+if (( wrap_rc == 0 )) && [[ $wrap_out != *"op argv="* && $wrap_out == *"real claude args=x"* ]]
+then
+  pass "claude runs the real binary without op run when it has no op:// default"
+else
+  fail "claude with op (rc $wrap_rc): $wrap_out"
+fi
 
 # Test 10: with op installed but real values in the environment, op is
 # skipped.
