@@ -52,11 +52,11 @@ class ToolLogTest(unittest.TestCase):
         )
 
     def test_environment_never_reaches_the_log(self):
-        with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-resolved-by-op-run"}):
+        with mock.patch.dict(os.environ, {"EXAMPLE_API_KEY": "sk-resolved-by-op-run"}):
             tool_log.write("faketool", "/bin/faketool", ["x"], 0, time.time())
         text = (self.tmp / "logs" / "faketool.jsonl").read_text()
         self.assertNotIn("sk-resolved-by-op-run", text)
-        self.assertNotIn("OPENAI_API_KEY", text)
+        self.assertNotIn("EXAMPLE_API_KEY", text)
 
     def test_caller_from_a_live_claude_session(self):
         pid = os.getpid()

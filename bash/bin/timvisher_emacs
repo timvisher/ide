@@ -132,8 +132,7 @@ Usage: timvisher_emacs server ls [--schema-version <N>]
   agent-shell turn cancel interrupt that agent-shell's running turn, as its interrupt key
                           does without asking; waits up to --timeout (default 30) for it to
                           go idle and prints the outcome as JSON; an idle shell is left alone
-  agent-shell launch      start a new Emacs, through op run, running a claude or codex
-                          agent-shell
+  agent-shell launch      start a new Emacs running a claude or codex agent-shell
   cleanup        stop every emacsclient, then every Emacs (TERM, then KILL after 5s);
                  a dry run unless --no-dry-run. An Emacs hosting an agent-shell is
                  spared and named, as is one that did not answer, since a probe that
@@ -2089,8 +2088,7 @@ timvisher_emacs__agent_shell_launch() {
     unset CLAUDECODE
   fi
 
-  exec op run --no-masking -- \
-    emacs \
+  exec emacs \
     "${timvisher_emacs__emacs_args[@]}" \
     -l ~/bin/timvisher_emacs.agent-shell.el \
     "$@"

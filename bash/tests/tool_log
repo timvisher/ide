@@ -94,8 +94,8 @@ else
 fi
 
 run_test
-logged OPENAI_API_KEY=sk-resolved-by-op-run SOME_SECRET=hush -- run </dev/null >/dev/null
-if ! grep -q -e sk-resolved-by-op-run -e hush -e OPENAI_API_KEY -e SOME_SECRET "$t/logs/faketool.jsonl"
+logged EXAMPLE_API_KEY=sk-resolved-by-op-run SOME_SECRET=hush -- run </dev/null >/dev/null
+if ! grep -q -e sk-resolved-by-op-run -e hush -e EXAMPLE_API_KEY -e SOME_SECRET "$t/logs/faketool.jsonl"
 then
   pass "the environment (what op run resolves) never reaches the log"
 else

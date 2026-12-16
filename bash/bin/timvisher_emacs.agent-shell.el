@@ -9,11 +9,10 @@
 (setq agent-shell-session-strategy 'new)
 
 (setq agent-shell-anthropic-authentication
-      (agent-shell-anthropic-make-authentication
-       :api-key (getenv "ANTHROPIC_API_KEY")))
+      (agent-shell-anthropic-make-authentication :login t))
 
 (setq agent-shell-openai-authentication
-      (agent-shell-openai-make-authentication :api-key (getenv "OPENAI_API_KEY")))
+      (agent-shell-openai-make-authentication :login t))
 
 (setq timvisher--codex-prompt
       (or (getenv "timvisher_codex_prompt")
