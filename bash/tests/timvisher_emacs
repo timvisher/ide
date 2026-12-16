@@ -286,8 +286,8 @@ check 'dev, missing checkout: exits 1 with timvisher_emacs_no_such_checkout and 
 
 CLAUDECODE=1 fake agent-shell launch "${checkouts[@]}" claude --debug-init
 rc=$?
-check 'agent-shell launch: runs emacs through op run' \
-      eval "(( rc == 0 )) && [[ \$(paste -sd ' ' '$tmpdir/op-args') == 'run --no-masking -- emacs '* ]]"
+check 'agent-shell launch: runs emacs directly, not through op run' \
+      eval "(( rc == 0 )) && [[ -e '$tmpdir/emacs-args' && ! -e '$tmpdir/op-args' ]]"
 check 'agent-shell launch: loads the start file after the checkouts and passes the rest of the args' \
       eval "[[ \$(paste -sd ' ' '$tmpdir/emacs-args') == '-L $real_tmpdir/agent-shell -L $real_tmpdir/shell-maker -L $real_tmpdir/acp-el -l '*'/bin/timvisher_emacs.agent-shell.el --debug-init' ]]"
 check 'agent-shell launch claude: starts claude code' \
@@ -304,7 +304,7 @@ check 'agent-shell launch codex: starts codex' \
 fake agent-shell launch "${checkouts[@]}" gemini
 rc=$?
 check 'agent-shell launch, unknown agent: exits 2 with timvisher_emacs_unknown_agent and starts nothing' \
-      eval "(( rc == 2 )) && stderr_has '\"code\":\"timvisher_emacs_unknown_agent\"' && [[ ! -e '$tmpdir/op-args' ]]"
+      eval "(( rc == 2 )) && stderr_has '\"code\":\"timvisher_emacs_unknown_agent\"' && [[ ! -e '$tmpdir/emacs-args' ]]"
 
 check 'agent-shell launch: the start file exists' test -f "$(dirname "$script")/timvisher_emacs.agent-shell.el"
 

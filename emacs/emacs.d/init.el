@@ -926,72 +926,6 @@ hand) keeps it under its existing name."
 ;;; Load AI tooling
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-(defvar timvisher-op-environment-references
-  '()
-  "Environment variables agent-shell's agents read, and their 1Password references.
-
-A variable rather than a constant so system extensions can append
-their own references, which they must do at load time: that is before
-agent-shell's :config resolves the whole list in one `op run'.")
-
-(defun timvisher-load-op-environment-variables ()
-  "Resolve the agents' API keys through 1Password into Emacs's environment.
-
-Only variables in `timvisher-op-environment-references' that don't
-already hold a real value (unset, or still an op:// reference) are
-resolved, with one `op run'.  Without op on PATH (a workspace) nothing
-is run and nothing is set: the agents use their own login.  When op
-fails, a warning is shown and the unresolved variables are unset, so no
-op:// placeholder is left behind.  Returns the number of variables
-resolved."
-  (interactive)
-  (let ((wanted (seq-remove (lambda (ref)
-                              (let ((value (getenv (car ref))))
-                                (and value (not (string-prefix-p "op://" value)))))
-                            timvisher-op-environment-references))
-        (resolved 0))
-    (cond
-     ((null wanted) 0)
-     ((not (executable-find "op"))
-      (dolist (ref wanted)
-        (when (string-prefix-p "op://" (or (getenv (car ref)) ""))
-          (setenv (car ref) nil)))
-      (message "No op on PATH; agents will use their own login for %s."
-               (mapconcat #'car wanted ", "))
-      0)
-     (t
-      (with-temp-buffer
-        ;; Not setenv: the op:// references stay out of Emacs's environment;
-        ;; only op run sees them.
-        (if (/= 0 (let ((process-environment
-                         (append (mapcar (lambda (ref) (format "%s=%s" (car ref) (cdr ref)))
-                                         wanted)
-                                 process-environment)))
-                    (call-process-shell-command "op run --no-masking -- env" nil t)))
-            (display-warning 'timvisher-op "op run failed; agents will use their own login.")
-          (goto-char (point-min))
-          (while (re-search-forward "^\\([^=\n]+\\)=\\(.*\\)$" nil t)
-            (let ((key (match-string 1))
-                  (value (match-string 2)))
-              (when (and (assoc key wanted) (not (string-prefix-p "op://" value)))
-                (setenv key value)
-                (setq resolved (1+ resolved)))))))
-      (dolist (ref wanted)
-        (when (string-prefix-p "op://" (or (getenv (car ref)) ""))
-          (setenv (car ref) nil)))
-      (when (< resolved (length wanted))
-        (display-warning 'timvisher-op
-                         (format "Resolved %d of %d 1Password references."
-                                 resolved (length wanted))))
-      resolved))))
-
-(defun timvisher-agent-shell-authentication (maker variable)
-  "Authentication from MAKER for the key in VARIABLE, else login."
-  (let ((key (getenv variable)))
-    (if (and key (not (string-empty-p key)))
-        (funcall maker :api-key key)
-      (funcall maker :login t))))
-
 (dolist (p '("acp_el" "shell_maker" "agent_shell"))
   (if-let (p (getenv (format "timvisher_%s_checkout" p)))
       (progn
@@ -1047,16 +981,11 @@ included only when its executable exists."
   (setq acp--log-buffer-max-bytes (* 2 1000 1000))
   (setq agent-shell--log-buffer-max-bytes (* 2 1000 1000))
 
-  ;; Load 1Password secrets for agent authentication
-  (timvisher-load-op-environment-variables)
-
   (setq agent-shell-anthropic-authentication
-        (timvisher-agent-shell-authentication
-         #'agent-shell-anthropic-make-authentication "ANTHROPIC_API_KEY"))
+        (agent-shell-anthropic-make-authentication :login t))
 
   (setq agent-shell-openai-authentication
-        (timvisher-agent-shell-authentication
-         #'agent-shell-openai-make-authentication "OPENAI_API_KEY"))
+        (agent-shell-openai-make-authentication :login t))
 
   (add-to-list 'display-buffer-alist
                '("\\[viewport\\]\\'"
