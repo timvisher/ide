@@ -742,6 +742,9 @@ Returns pbcopy's process, if one was started."
 
 (require 'org-tempo)
 
+(defun timvisher-org-refile-local-tree-files ()
+  (directory-files-recursively default-directory "\\.org\\'"))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;; magit
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -817,7 +820,8 @@ Returns pbcopy's process, if one was started."
  '(org-refile-allow-creating-parent-nodes 'confirm)
  '(org-refile-targets
    '((org-agenda-files :tag . "") ("todo.org" :maxlevel . 4)
-     ("wiki.org" :maxlevel . 3)))
+     ("wiki.org" :maxlevel . 3)
+     (timvisher-org-refile-local-tree-files :maxlevel . 2)))
  '(org-refile-use-cache nil)
  '(org-refile-use-outline-path t)
  '(org-reverse-note-order t)
