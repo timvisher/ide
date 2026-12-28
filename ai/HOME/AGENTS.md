@@ -61,9 +61,16 @@ When starting a session, read the Beads and Topics section below and use the `be
   can be run directly by Agent
 - `op` (1Password CLI) is non-interactive for this policy; do not route
   it through `y` scripts or ask me to run it
-- All commands (whether run by Agent or written to `y`) should anchor
-  themselves with `$(git rev-parse --show-toplevel)` so that it doesn't
-  matter where they're run from in the repo
+- All commands (whether run by Agent or written to `y`) must be
+  path-independent: it must not matter what directory they are run
+  from. Use the simplest form that achieves that.
+    - If you already know the repo's path, just use it: `git -C
+      ~/git/ide push`. That satisfies this rule. Do not re-derive it.
+    - Use `$(git rev-parse --show-toplevel)` only when the target is
+      the repo you are already in and you need its root.
+    - _*NEVER*_ nest the two. `git -C "$(git -C <path> rev-parse
+      --show-toplevel)"` is a no-op that re-derives a path you were
+      handed.
 - **Temporary script files**: Shim scripts and other temporary helper
   scripts should always be prefixed with `x.`, `y.`, or `z.` according to
   gitignore rules
