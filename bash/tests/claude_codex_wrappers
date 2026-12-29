@@ -103,14 +103,63 @@ fi
 # way ~/bin does, real/ a stand-in for the real tool that prints what it
 # got, tools/ a bash, a brew and (when a test asks) a fake op. No system
 # directory that could hold a real codex, claude or op is on it.
+#
+# They run under wrap_home, a HOME whose system extensions overlay is the
+# suite's to write: ide's agents.bash sources it, so what it declares
+# decides what the wrappers have to resolve. Without that, these tests
+# would be testing whichever overlay the machine running them happens to
+# have installed.
+wrap_fixture=''
+wrap_home=''
+trap '[[ -z $fixture_home ]] || rm -rf "$fixture_home"
+      [[ -z $wrap_fixture ]] || rm -rf "$wrap_fixture"
+      [[ -z $wrap_home ]] || rm -rf "$wrap_home"' EXIT
 wrap_fixture=$(mktemp -d)
-trap '[[ -z $fixture_home ]] || rm -rf "$fixture_home"; rm -rf "$wrap_fixture"' EXIT
+wrap_home=$(mktemp -d)
 mkdir -p "$wrap_fixture"/{wrap,real,tools}
+mkdir -p "$wrap_home/.functions" "$wrap_home/.config/timvisher/ide/ai"
+cp "$bin_dir/../functions/logging.bash" "$wrap_home/.functions/logging.bash"
+
+# Write the overlay agents.bash that ide's will source: one ':-' reference
+# default per NAME=REFERENCE argument, the shape a real overlay uses.
+# Called with no arguments it declares nothing, which is the work-laptop
+# shape.
+overlay_declares() {
+  local overlay=$wrap_home/.config/timvisher/ide/ai/agents.bash pair
+  : > "$overlay"
+  for pair in "$@"
+  do
+    # shellcheck disable=SC2016 # expanded when ide's agents.bash sources this
+    printf 'export %s="${%s:-%s}"\n' "${pair%%=*}" "${pair%%=*}" "${pair#*=}" >> "$overlay"
+  done
+}
+overlay_declares
 for tool in claude codex
 do
   ln -s "$bin_dir/$tool" "$wrap_fixture/wrap/$tool"
 done
 ln -s "$(command -v bash)" "$wrap_fixture/tools/bash"
+
+# macOS ships /usr/bin/jq, so timvisher_anthropic_resolve_base_url can read
+# the org managed-settings file wherever this suite runs, and "no gateway"
+# would mean "no gateway on this machine". Fake that one read and delegate
+# everything else to the real jq, which logging.bash needs for its JSON.
+# With no jq at all there is nothing to fake: the branch cannot fire.
+real_jq=$(command -v jq)
+if [[ -n $real_jq ]]
+then
+  cat > "$wrap_fixture/tools/jq" <<JQ
+#!/usr/bin/env bash
+for arg in "\$@"
+do
+  if [[ \$arg == */ClaudeCode/managed-settings.json ]]
+  then
+    exit 0
+  fi
+done
+exec $(printf '%q' "$real_jq") "\$@"
+JQ
+fi
 
 # A brew whose prefix is the fixture, with bin/ linked to the wrappers: the
 # workspace case where $(brew --prefix)/bin/codex is the wrapper itself.
@@ -124,14 +173,21 @@ do
     > "$wrap_fixture/real/$tool.disabled"
 done
 
+# Resolves as the real op run does -- every op:// in the environment, in
+# the one invocation -- so a test can tell "resolved once" from "resolved
+# per reference" by counting the 'op argv=' lines.
 cat > "$wrap_fixture/op.disabled" <<'OP'
-#!/bin/sh
+#!/usr/bin/env bash
 echo "op argv=$*"
-while [ $# -gt 0 ] && [ "$1" != -- ]
+while (( 0 < $# )) && [[ $1 != -- ]]
 do
   shift
 done
 shift
+for var in $(compgen -e)
+do
+  [[ ${!var} == op://* ]] && export "$var=resolved-${!var#op://}"
+done
 exec "$@"
 OP
 chmod +x "$wrap_fixture"/tools/* "$wrap_fixture"/real/* "$wrap_fixture/op.disabled"
@@ -143,11 +199,12 @@ run_wrapper() {
   local tool=$1 pid
   shift
   : > "$wrap_fixture/out"
-  env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY -u TIMVISHER_AGENT_WRAPPER_EXEC -u TIMVISHER_REAL_BIN_SKIP \
-    PATH="$wrap_fixture/wrap:$wrap_fixture/real:$wrap_fixture/tools:/usr/bin:/bin" \
-    TIMVISHER_SKIP_CONNECTIVITY_GATE=1 \
-    "${wrap_env[@]}" \
-    "$wrap_fixture/wrap/$tool" "$@" > "$wrap_fixture/out" 2>&1 &
+  timvisher_tests_with_home "$wrap_home" \
+    env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY -u TIMVISHER_AGENT_WRAPPER_EXEC -u TIMVISHER_REAL_BIN_SKIP \
+      PATH="$wrap_fixture/wrap:$wrap_fixture/real:$wrap_fixture/tools:/usr/bin:/bin" \
+      TIMVISHER_SKIP_CONNECTIVITY_GATE=1 \
+      "${wrap_env[@]}" \
+      "$wrap_fixture/wrap/$tool" "$@" > "$wrap_fixture/out" 2>&1 &
   pid=$!
   if ! timvisher_tests_wait_for 120 eval '! kill -0 "$pid" 2>/dev/null'
   then
@@ -187,39 +244,151 @@ done
 
 enable_real claude codex
 
-# Test 8: the real tool runs with the wrapper's args, and a key inherited
-# from the caller's environment does not reach it.
+# The real tool's key= line: the only place a test can see what actually
+# reached it, and distinguishable from the warning text, which names
+# op:// itself.
+wrapper_key() {
+  printf '%s\n' "$wrap_out" | grep '^key=' | head -1
+}
+
+# The 'op argv=' lines the fake op printed. One per op process, so this is
+# what separates "resolved once for the whole set" from "resolved per
+# reference".
+wrapper_op_runs() {
+  printf '%s\n' "$wrap_out" | grep -c '^op argv='
+}
+
+# Test 8: whether an inherited key survives turns on whether an AI gateway
+# is configured, which timvisher_anthropic_resolve_base_url decides from
+# the org managed-settings file or ANTHROPIC_BASE_URL. The fixture PATH has
+# no jq, so the managed-settings branch cannot fire and these cases turn
+# only on ANTHROPIC_BASE_URL. Asserted rather than assumed: a jq on the
+# fixture PATH would quietly make "no gateway" mean "no gateway on the
+# machine running the suite".
+run_test
+fixture_jq=$(PATH="$wrap_fixture/wrap:$wrap_fixture/real:$wrap_fixture/tools:/usr/bin:/bin" \
+  command -v jq)
+if [[ -z $fixture_jq || $fixture_jq == "$wrap_fixture/tools/jq" ]]
+then
+  pass "the gateway cases turn only on ANTHROPIC_BASE_URL, not on this machine"
+else
+  fail "jq on the fixture PATH is '$fixture_jq', not the suite's; gateway cases are machine-dependent"
+fi
+
 for tool in claude codex
 do
+  case $tool in
+    claude)
+      inherited=ANTHROPIC_API_KEY=sk-inherited
+      ;;
+    codex)
+      inherited=OPENAI_API_KEY=sk-inherited
+      ;;
+  esac
+
   run_test
-  wrap_env=(ANTHROPIC_API_KEY=sk-inherited OPENAI_API_KEY=sk-inherited)
+  wrap_env=("$inherited" ANTHROPIC_BASE_URL=https://gateway.example/)
   run_wrapper "$tool" a 'b c'
   if (( wrap_rc == 0 )) &&
        [[ $wrap_out == *"real $tool args=a b c"* ]] &&
-       [[ $wrap_out == *"key="* ]] &&
-       [[ $wrap_out != *sk-inherited* ]]
+       [[ $(wrapper_key) == 'key=' ]]
   then
-    pass "$tool runs the real binary without an inherited API key"
+    pass "$tool drops an inherited API key when a gateway is configured"
   else
-    fail "$tool with an inherited key (rc $wrap_rc): $wrap_out"
+    fail "$tool with a gateway and an inherited key (rc $wrap_rc): $wrap_out"
+  fi
+
+  run_test
+  wrap_env=("$inherited")
+  run_wrapper "$tool" a 'b c'
+  if (( wrap_rc == 0 )) &&
+       [[ $wrap_out == *"real $tool args=a b c"* ]] &&
+       [[ $(wrapper_key) == 'key=sk-inherited' ]]
+  then
+    pass "$tool passes an inherited API key through when no gateway is configured"
+  else
+    fail "$tool without a gateway and an inherited key (rc $wrap_rc): $wrap_out"
   fi
 done
 
+# Test 9: an overlay's op:// reference with no op installed. The tool must
+# fall back to its own login rather than receive a literal op:// string.
+overlay_declares ANTHROPIC_API_KEY=op://Private/anthropic/credential
+run_test
+# logging.bash drops below ERROR when CLAUDECODE is set, which it is for a
+# suite an agent runs, so the level is named rather than inherited.
+wrap_env=(timvisher_logging_log_level=WARN)
+run_wrapper claude x
+if (( wrap_rc == 0 )) &&
+     [[ $wrap_out == *"op not installed"* ]] &&
+     [[ $(wrapper_key) == 'key=' ]]
+then
+  pass "a reference with no op installed is unset, not passed through"
+else
+  fail "claude with a reference and no op (rc $wrap_rc): $wrap_out"
+fi
+
 mv "$wrap_fixture/op.disabled" "$wrap_fixture/tools/op"
 
-# Test 9: with op installed, the real tool still runs directly.
+# Test 10: with op installed, op runs only when something is still a
+# reference, and then exactly once for the whole set however many there
+# are. That is the property the whole arrangement exists to protect: a
+# second op process is a second 1Password authorization.
+overlay_declares
 for tool in claude codex
 do
   run_test
   wrap_env=()
   run_wrapper "$tool" x
-  if (( wrap_rc == 0 )) && [[ $wrap_out != *"op argv="* && $wrap_out == *"real $tool args=x"* ]]
+  if (( wrap_rc == 0 )) && (( 0 == $(wrapper_op_runs) )) &&
+       [[ $wrap_out == *"real $tool args=x"* ]]
   then
-    pass "$tool runs the real binary without op run"
+    pass "$tool with nothing to resolve runs the real binary without op"
   else
-    fail "$tool with op (rc $wrap_rc): $wrap_out"
+    fail "$tool with op and no reference (rc $wrap_rc): $wrap_out"
   fi
 done
+
+run_test
+wrap_env=(ANTHROPIC_API_KEY=op://Private/inherited/credential)
+run_wrapper claude x
+if (( wrap_rc == 0 )) && (( 1 == $(wrapper_op_runs) )) &&
+     [[ $(wrapper_key) == 'key=resolved-Private/inherited/credential' ]]
+then
+  pass "an inherited reference is resolved by one op run"
+else
+  fail "claude with an inherited reference (rc $wrap_rc): $wrap_out"
+fi
+
+overlay_declares ANTHROPIC_API_KEY=op://Private/anthropic/credential \
+  TEST_OP_EXTRA=op://Private/extra/credential
+run_test
+wrap_env=()
+run_wrapper claude x
+if (( wrap_rc == 0 )) && (( 1 == $(wrapper_op_runs) )) &&
+     [[ $(wrapper_key) == 'key=resolved-Private/anthropic/credential' ]]
+then
+  pass "several references cost one op run, not one each"
+else
+  fail "claude with two references (rc $wrap_rc): $wrap_out"
+fi
+
+# An already-resolved value an ancestor supplied wins over the overlay's
+# ':-' default, so the Emacs case -- one op run per Emacs, inherited by
+# every agent it starts -- costs nothing further here.
+overlay_declares ANTHROPIC_API_KEY=op://Private/anthropic/credential
+run_test
+wrap_env=(ANTHROPIC_API_KEY=sk-resolved-by-a-parent)
+run_wrapper claude x
+if (( wrap_rc == 0 )) && (( 0 == $(wrapper_op_runs) )) &&
+     [[ $(wrapper_key) == 'key=sk-resolved-by-a-parent' ]]
+then
+  pass "a key an ancestor resolved beats the overlay default and runs no op"
+else
+  fail "claude with an ancestor-resolved key (rc $wrap_rc): $wrap_out"
+fi
+
+overlay_declares
 
 # Test 11: a wrapper that ends up running itself again is an error the
 # first time. "launch" runs the codex wrapper from a bash whose pid is
@@ -229,7 +398,8 @@ done
 launch() {
   local how=$1 recorded=$2
   shift 2
-  env -u TIMVISHER_REAL_BIN_SKIP \
+  timvisher_tests_with_home "$wrap_home" \
+    env -u TIMVISHER_REAL_BIN_SKIP \
     PATH="$wrap_fixture/wrap:$wrap_fixture/real:$wrap_fixture/tools:/usr/bin:/bin" \
     TIMVISHER_SKIP_CONNECTIVITY_GATE=1 \
     bash -c 'how=$1 recorded=$2; shift 2
@@ -290,10 +460,15 @@ mkdir -p "$acp_home/timvisher-dd/claude-agent-acp/dev/dist"
 printf 'console.log("acp " + process.argv.slice(2).join(" "))\n' > "$acp_home/timvisher-dd/claude-agent-acp/dev/dist/index.js"
 ln -sf "$bin_dir/claude-agent-acp" "$wrap_fixture/wrap/claude-agent-acp"
 node_dir=$(dirname "$(command -v node)")
-acp_out=$(env -u TIMVISHER_AGENT_WRAPPER_EXEC TIMVISHER_SKIP_CONNECTIVITY_GATE=1 \
+# Under wrap_home like the wrappers above: the installed overlay would
+# otherwise declare its own op:// references here, and node_dir, which has
+# to lead the PATH, would put a real op ahead of the suite's.
+acp_out=$(timvisher_tests_with_home "$wrap_home" \
+  env -u TIMVISHER_AGENT_WRAPPER_EXEC TIMVISHER_SKIP_CONNECTIVITY_GATE=1 \
   TIMVISHER_GIT_HOME="$acp_home" PATH="$wrap_fixture/wrap:$node_dir:$wrap_fixture/tools:/usr/bin:/bin" \
   "$wrap_fixture/wrap/claude-agent-acp" --x 2>&1)
-missing_out=$(env -u TIMVISHER_AGENT_WRAPPER_EXEC TIMVISHER_SKIP_CONNECTIVITY_GATE=1 \
+missing_out=$(timvisher_tests_with_home "$wrap_home" \
+  env -u TIMVISHER_AGENT_WRAPPER_EXEC TIMVISHER_SKIP_CONNECTIVITY_GATE=1 \
   TIMVISHER_GIT_HOME="$wrap_fixture/nowhere" PATH="$wrap_fixture/wrap:$node_dir:$wrap_fixture/tools:/usr/bin:/bin" \
   "$wrap_fixture/wrap/claude-agent-acp" --x 2>&1)
 if [[ $acp_out == *"acp --x"* && $missing_out == *"No claude-agent-acp build at"* ]]
