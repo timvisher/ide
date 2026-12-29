@@ -8,12 +8,6 @@
 
 (setq agent-shell-session-strategy 'new)
 
-(setq agent-shell-anthropic-authentication
-      (agent-shell-anthropic-make-authentication :login t))
-
-(setq agent-shell-openai-authentication
-      (agent-shell-openai-make-authentication :login t))
-
 (setq timvisher--codex-prompt
       (or (getenv "timvisher_codex_prompt")
           "Do a deep repo investigation. Use tools extensively: list files, run ripgrep, open and inspect files, and run any lightweight tests or repro scripts you find. Summarize findings and propose next steps.
